@@ -21,6 +21,12 @@ password, verified, token, credentials — or reports that it already is.
 Defaults for the broker come from the host settings file, which is what
 credentials.php itself falls back to, so the two cannot drift apart.
 
+The broker's ACL is a separate machine's file, and nothing here can write it.
+A new system is denied every publish and subscribe until its MAC is granted
+its own topics there, and the UI then connects and waits for ever with no
+error anywhere in the browser or on the controller. So the tool prints the
+grant to add whenever it runs for a system, including a complete one.
+
     ./provision-system.py --list
     ./provision-system.py --mac 00:e0:27:5b:31:40 --email someone@example.com
     ./provision-system.py --mac ... --email ... --write
@@ -122,6 +128,28 @@ def mqtt_auth_check(host, port, username, password, timeout=10):
 
 def describe(system):
     return "verified" if system.get("verified") else "pending"
+
+
+def say_broker_fence(mac, credentials):
+    """Print the broker ACL grant this system needs, for an admin to add.
+
+    The account, the block it belongs under and the topic line are all the
+    broker host needs; the tool cannot reach that host, and it cannot tell
+    whether the grant already exists, so the wording asks rather than claims.
+    """
+    username = credentials.get("username") or "<the UI account>"
+    broker = credentials.get("broker") or "the broker host"
+    say()
+    say("  Broker fence — add this on %s, in mosquitto's acl_file:" % broker)
+    say("    user %s" % username)
+    say("    topic readwrite %s/#" % mac)
+    say("  Put the topic under a `user %s` block, creating it if it is absent," % username)
+    say("  then reload mosquitto. The one line covers both the bare MAC the UI")
+    say("  publishes to and the reply topics it subscribes to. Without it the entry")
+    say("  above is complete but the UI pairs and waits for ever, because the broker")
+    say("  denies every publish and subscribe in silence.")
+    say("  See doc/PROVISIONING.md, Checklist for a new system.")
+    say()
 
 
 def main():
@@ -258,6 +286,8 @@ def main():
         say("Not writing anything.")
         return 1
     if not changes:
+        if args.write:
+            say_broker_fence(mac, credentials)
         return 0
 
     if not args.no_broker_check:
@@ -298,6 +328,7 @@ def main():
             "not in ~/rbr/credentials,")
         say("  which holds the MQTT password instead. /recover with this MAC and "
             "email issues a new one.")
+    say_broker_fence(mac, credentials)
     say("Give the owner: MAC %s%s" % (mac, " and the password above" if new_password else ""))
     return 0
 

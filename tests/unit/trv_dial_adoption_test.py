@@ -1,18 +1,26 @@
 #!/usr/bin/env python3
 """
-trv_dial_adoption_test.py - the fallback's shifted setpoint is not a hand on the dial.
+trv_dial_adoption_test.py - a report is not a dial change until nothing else explains it.
 
 Run directly:  python3 tests/unit/trv_dial_adoption_test.py
 or as part of: tests/unit/run-unit-tests.sh
 
 Why this exists. `SyncTrvLocalSetpoint` treats a valve setpoint that differs
 from the last commanded one as a person turning the dial and writes it into the
-room's schedule. The radiator-sensor fallback deliberately sends a shifted
-setpoint, so entering it — and the cycle it ends, while the valve still reports
-the shifted value — looks exactly like a dial change. Without the guard, a room
-would rewrite its own period target with the offset baked in, and the offset
-would then compound. This pins the guard, and that an ordinary dial change is
-still adopted.
+room's schedule. A battery valve applies a queued command at its next wake and
+reports the value being replaced until then, so the window after every command
+looks exactly like a dial change. On 2026-11-24 that answered the wrong
+question at every period boundary: the controller adopted the valve's
+pre-command report, the plan bounced 20 -> 12 -> 20 -> 12, and map snapshots
+caught period temperatures rewritten with it.
+
+The report of 2026-11-29 set the policy: dial changes are rare and the user is
+not trained to use them, so when in doubt, do not suspect interference. The
+routine now records every report first and adopts only a value that has
+changed since the last look, has stood still for ten minutes, differs by at
+least a degree, and arrives while the plan is holding a target — a running
+period, On or Boost. A Timed gap is at background and an Off room is out of
+the system; neither takes a dial change.
 
 The routine is extracted from controller.allspeak at run time, with the
 converter it calls and a stub for ForceUpdate, so the test exercises the code
@@ -30,12 +38,14 @@ import unittest
 REPO = pathlib.Path(__file__).resolve().parent.parent.parent
 CONTROLLER = REPO / "controller.allspeak"
 
-ROUTINES = ("SyncTrvLocalSetpoint", "ConvertTempToInt")
+ROUTINES = ("SyncTrvLocalSetpoint", "ForgetTrvReport", "ConvertTempToInt")
 
 DECLARATIONS = """\
 dictionary Room
 dictionary ZigbeeTrvs
 dictionary TrvState
+dictionary TrvReportSeen
+dictionary TrvReportSeenAt
 variable TrvName
 variable TrvReported
 variable TrvReportedText
@@ -47,7 +57,9 @@ variable TrvDelta
 variable TrvPeriodIdx
 list TrvPeriods
 dictionary TrvPeriod
-variable TrvCommandAt
+variable TrvSeenInt
+variable TrvSeenSince
+variable TrvSeenFor
 variable TrvFallback
 variable TrvBiasWas
 variable Temp
@@ -60,65 +72,187 @@ variable S
 DRIVER = """\
 gosub to ResetProbe
 
-! A hand on the dial is still adopted: 20.0 commanded, 22.0 reported.
+! A report never seen before is recorded, not adopted: a command of ours still
+! waiting for the valve's next wake looks exactly like this.
+set entry `trvsetpoint` of Room to `12.0`
+set entry `target` of Room to 12
+put `{"T1":{"setpoint":"20.0","system_mode":"heat"}}` into TempText
+put json TempText into ZigbeeTrvs
+gosub to SyncTrvLocalSetpoint
+put entry `target` of Room into S
+log `PROBE first-target=` cat S
+put entry `T1` of TrvReportSeen into S
+log `PROBE first-seen=` cat S
+
+! A value that was only ever seeded can never be adopted, however long it
+! stands: it may be the report our command is about to replace.
+set entry `trvsetpoint` of Room to `12.0`
+set entry `target` of Room to 12
+put `{"T1":{"setpoint":"20.0","system_mode":"heat"}}` into TempText
+put json TempText into ZigbeeTrvs
+set entry `T1` of TrvReportSeen to 2000
+set entry `T1` of TrvReportSeenAt to 0
+gosub to SyncTrvLocalSetpoint
+put entry `target` of Room into S
+log `PROBE seeded-target=` cat S
+
+! The report changing to the value we just commanded is our command landing.
+set entry `trvsetpoint` of Room to `12.0`
+set entry `target` of Room to 12
+put `{"T1":{"setpoint":"12.0","system_mode":"heat"}}` into TempText
+put json TempText into ZigbeeTrvs
+set entry `T1` of TrvReportSeen to 2000
+gosub to SeenLongAgo
+gosub to SyncTrvLocalSetpoint
+put entry `target` of Room into S
+log `PROBE applied-target=` cat S
+put entry `T1` of TrvReportSeen into S
+log `PROBE applied-seen=` cat S
+
+! A changed report that has only just arrived is held until it stands still.
 set entry `trvsetpoint` of Room to `20.0`
 set entry `target` of Room to 20
 put `{"T1":{"setpoint":"22.0","system_mode":"heat"}}` into TempText
 put json TempText into ZigbeeTrvs
+set entry `T1` of TrvReportSeen to 2000
+gosub to SeenRecently
+gosub to SyncTrvLocalSetpoint
+put entry `target` of Room into S
+log `PROBE fresh-target=` cat S
+
+! A changed report that has stood still is a dial change, and is adopted.
+set entry `trvsetpoint` of Room to `20.0`
+set entry `target` of Room to 20
+set entry `period` of Room to 0
+put `{"T1":{"setpoint":"22.0","system_mode":"heat"}}` into TempText
+put json TempText into ZigbeeTrvs
+set entry `T1` of TrvReportSeen to 2200
+gosub to SeenLongAgo
 gosub to SyncTrvLocalSetpoint
 put entry `target` of Room into S
 log `PROBE dial-target=` cat S
 put entry `trvsetpoint` of Room into S
 log `PROBE dial-setpoint=` cat S
 
-! The same report while the fallback runs is the controller's own shift.
-gosub to ResetProbe
+! Under a degree is not a dial change, even when it has stood still.
 set entry `trvsetpoint` of Room to `20.0`
 set entry `target` of Room to 20
-set TrvFallback
-put `{"T1":{"setpoint":"22.0","system_mode":"heat"}}` into TempText
+put `{"T1":{"setpoint":"20.5","system_mode":"heat"}}` into TempText
 put json TempText into ZigbeeTrvs
-gosub to SyncTrvLocalSetpoint
-put entry `target` of Room into S
-log `PROBE fallback-target=` cat S
-put entry `trvsetpoint` of Room into S
-log `PROBE fallback-setpoint=` cat S
-
-! The exit cycle: the fallback has ended, but the valve still reports 22.0.
-gosub to ResetProbe
-set entry `trvsetpoint` of Room to `20.0`
-set entry `target` of Room to 20
-put `yes` into TrvBiasWas
-put `{"T1":{"setpoint":"22.0","system_mode":"heat"}}` into TempText
-put json TempText into ZigbeeTrvs
-gosub to SyncTrvLocalSetpoint
-put entry `target` of Room into S
-log `PROBE exit-target=` cat S
-
-! A difference under a tenth of a degree is not a dial change.
-gosub to ResetProbe
-set entry `trvsetpoint` of Room to `20.0`
-set entry `target` of Room to 20
-put `{"T1":{"setpoint":"20.0","system_mode":"heat"}}` into TempText
-put json TempText into ZigbeeTrvs
+set entry `T1` of TrvReportSeen to 2050
+gosub to SeenLongAgo
 gosub to SyncTrvLocalSetpoint
 put entry `target` of Room into S
 log `PROBE small-target=` cat S
 
-! A valve that is not heating reports a frost setpoint, not a dial change.
-gosub to ResetProbe
+! A valve reporting itself off is not a hand on the dial.
 set entry `trvsetpoint` of Room to `20.0`
 set entry `target` of Room to 20
 put `{"T1":{"setpoint":"4.0","system_mode":"off"}}` into TempText
 put json TempText into ZigbeeTrvs
+set entry `T1` of TrvReportSeen to 400
+gosub to SeenLongAgo
+gosub to SyncTrvLocalSetpoint
+put entry `target` of Room into S
+log `PROBE frost-target=` cat S
+
+! A Timed gap is at background, which RBR owns: a change there is ignored.
+set entry `trvsetpoint` of Room to `20.0`
+set entry `target` of Room to 20
+set entry `period` of Room to -1
+put `{"T1":{"setpoint":"22.0","system_mode":"heat"}}` into TempText
+put json TempText into ZigbeeTrvs
+set entry `T1` of TrvReportSeen to 2200
+gosub to SeenLongAgo
+gosub to SyncTrvLocalSetpoint
+put entry `target` of Room into S
+log `PROBE gap-target=` cat S
+
+! An Off room is out of the system: a change does not switch it on.
+set entry `trvsetpoint` of Room to `20.0`
+set entry `target` of Room to 20
+put `off` into Mode
+put `{"T1":{"setpoint":"22.0","system_mode":"heat"}}` into TempText
+put json TempText into ZigbeeTrvs
+set entry `T1` of TrvReportSeen to 2200
+gosub to SeenLongAgo
 gosub to SyncTrvLocalSetpoint
 put entry `target` of Room into S
 log `PROBE off-target=` cat S
+put `absent` into S
+if Room has entry `mode` put entry `mode` of Room into S
+log `PROBE off-mode=` cat S
+put `timed` into Mode
+
+! A null setpoint in zigbee-trv.json arrives as the text None; it must not
+! reach the converter, which stops the controller on it.
+set entry `trvsetpoint` of Room to `20.0`
+set entry `target` of Room to 20
+put `{"T1":{"setpoint":"None","system_mode":"heat"}}` into TempText
+put json TempText into ZigbeeTrvs
+set entry `T1` of TrvReportSeen to 2000
+gosub to SeenLongAgo
+gosub to SyncTrvLocalSetpoint
+put entry `target` of Room into S
+log `PROBE null-target=` cat S
+
+! A setpoint change drops the record, so the report it replaces seeds afresh
+! and cannot be adopted as soon as the plan moves.
+set entry `trvsetpoint` of Room to `12.0`
+set entry `target` of Room to 12
+put `{"T1":{"setpoint":"20.0","system_mode":"heat"}}` into TempText
+put json TempText into ZigbeeTrvs
+set entry `T1` of TrvReportSeen to 2000
+gosub to SeenLongAgo
+gosub to ForgetTrvReport
+gosub to SyncTrvLocalSetpoint
+put entry `target` of Room into S
+log `PROBE forgotten-target=` cat S
+put entry `T1` of TrvReportSeenAt into S
+log `PROBE forgotten-at=` cat S
+
+! The fallback's shifted value is ours. It is recorded, not adopted, so it
+! cannot look new when the fallback ends.
+set entry `trvsetpoint` of Room to `20.0`
+set entry `target` of Room to 20
+set entry `period` of Room to 0
+put `{"T1":{"setpoint":"21.2","system_mode":"heat"}}` into TempText
+put json TempText into ZigbeeTrvs
+set entry `T1` of TrvReportSeen to 2000
+gosub to SeenLongAgo
+set TrvFallback
+gosub to SyncTrvLocalSetpoint
+clear TrvFallback
+put entry `target` of Room into S
+log `PROBE fallback-target=` cat S
+put entry `T1` of TrvReportSeen into S
+log `PROBE fallback-seen=` cat S
+
+! The exit cycle still reports the shifted value; it is not adopted either.
+set TrvBiasWas to `yes`
+gosub to SyncTrvLocalSetpoint
+put entry `target` of Room into S
+log `PROBE exit-target=` cat S
+clear TrvBiasWas
 stop
+
+SeenLongAgo:
+    put now into S
+    take 600000 from S
+    set entry `T1` of TrvReportSeenAt to S
+    return
+
+SeenRecently:
+    put now into S
+    take 60000 from S
+    set entry `T1` of TrvReportSeenAt to S
+    return
 
 ResetProbe:
     reset Room
     reset ZigbeeTrvs
+    reset TrvReportSeen
+    reset TrvReportSeenAt
     put `T1` into TrvName
     set entry `trv` of Room to `T1`
     put `timed` into Mode
@@ -193,22 +327,50 @@ class TrvDialAdoption(unittest.TestCase):
     def setUpClass(cls):
         cls.v = run_probe()
 
-    def test_a_real_dial_change_is_adopted(self):
+    def test_a_report_is_recorded_before_it_is_judged(self):
+        self.assertEqual(self.v["first-target"], "12")
+        self.assertEqual(self.v["first-seen"], "2000")
+
+    def test_a_seeded_report_is_never_a_dial_change(self):
+        self.assertEqual(self.v["seeded-target"], "12")
+
+    def test_a_null_report_is_ignored(self):
+        self.assertEqual(self.v["null-target"], "20")
+
+    def test_a_setpoint_change_forgets_the_report_it_replaces(self):
+        self.assertEqual(self.v["forgotten-target"], "12")
+        self.assertEqual(self.v["forgotten-at"], "0")
+
+    def test_our_own_value_landing_is_not_a_dial_change(self):
+        self.assertEqual(self.v["applied-target"], "12")
+        self.assertEqual(self.v["applied-seen"], "1200")
+
+    def test_a_fresh_change_is_held_until_it_stands_still(self):
+        self.assertEqual(self.v["fresh-target"], "20")
+
+    def test_a_settled_change_is_adopted(self):
         self.assertEqual(self.v["dial-target"], "22.0")
         self.assertEqual(self.v["dial-setpoint"], "22.0")
-
-    def test_the_shifted_setpoint_is_not_adopted_while_the_fallback_runs(self):
-        self.assertEqual(self.v["fallback-target"], "20")
-        self.assertEqual(self.v["fallback-setpoint"], "20.0")
-
-    def test_the_shifted_setpoint_is_not_adopted_on_the_exit_cycle(self):
-        self.assertEqual(self.v["exit-target"], "20")
 
     def test_a_small_difference_is_not_a_dial_change(self):
         self.assertEqual(self.v["small-target"], "20")
 
     def test_a_frost_setpoint_is_not_a_dial_change(self):
+        self.assertEqual(self.v["frost-target"], "20")
+
+    def test_a_timed_gap_does_not_take_a_dial_change(self):
+        self.assertEqual(self.v["gap-target"], "20")
+
+    def test_an_off_room_is_not_switched_on_by_a_dial_change(self):
         self.assertEqual(self.v["off-target"], "20")
+        self.assertEqual(self.v["off-mode"], "absent")
+
+    def test_the_shifted_setpoint_is_recorded_but_not_adopted(self):
+        self.assertEqual(self.v["fallback-target"], "20")
+        self.assertEqual(self.v["fallback-seen"], "2120")
+
+    def test_the_shifted_setpoint_is_not_adopted_on_the_exit_cycle(self):
+        self.assertEqual(self.v["exit-target"], "20")
 
 
 if __name__ == "__main__":

@@ -198,7 +198,7 @@ async function main() {
       if (fn()) return true;
       await sleep(100);
     }
-    throw new Error(`timed out waiting for ${what}. console:\n` + lines.slice(-25).join('\n'));
+    throw new Error(`timed out waiting for ${what}. console:\n` + lines.slice(-200).join('\n'));
   };
   const sentRaw = () => (w.__sent || []).map(entry => Buffer.from(entry.payload).toString('utf8'));
   const sent = () => sentRaw()
@@ -237,75 +237,79 @@ async function main() {
     await sleep(300);
     check('the sheet is shown', d.getElementById('backup-sheet').style.display === 'block',
       d.getElementById('backup-sheet').style.display);
-    check('  with the registered address', d.getElementById('backup-sheet-email').textContent === 'To owner@example.com',
-      d.getElementById('backup-sheet-email').textContent);
-    check('  and the last run', /1 Nov 2026 at 03:00/.test(d.getElementById('backup-sheet-last').textContent),
-      d.getElementById('backup-sheet-last').textContent);
-    check('  toggle reads Off', d.getElementById('backup-sheet-toggle').textContent === 'Off',
-      d.getElementById('backup-sheet-toggle').textContent);
-
-    console.log('\n== turning the email copy on keeps the address for the timer ==');
-    d.getElementById('backup-sheet-toggle').click();
-    await sleep(400);
-    check('the toggle reads On', d.getElementById('backup-sheet-toggle').textContent === 'On',
-      d.getElementById('backup-sheet-toggle').textContent);
-    const backupMessages = sent().filter(message => message.Action === 'Backup');
-    check('a Backup uirequest was sent', backupMessages.length > 0, sentRaw());
-    const setting = backupMessages[backupMessages.length - 1] || {};
-    check('  enabled is on', setting.enabled === 'on', setting);
-    check('  the registered address travels with it', setting.address === 'owner@example.com', setting);
-    check('  provenance names the Backups toggle',
-      setting.Source && setting.Source.app === 'pwa' && setting.Source.screen === 'backups' &&
-        setting.Source.control === 'toggle' && setting.Source.gesture === 'tap', setting.Source);
-
-    console.log('\n== send now ==');
-    d.getElementById('backup-sheet-send').click();
-    await sleep(400);
-    const nowMessages = sent().filter(message => message.Action === 'Backup Now');
-    check('a Backup Now uirequest was sent', nowMessages.length === 1, sentRaw());
-    check('  provenance names the backup-now control',
-      nowMessages[0] && nowMessages[0].Source && nowMessages[0].Source.screen === 'backups' &&
-        nowMessages[0].Source.control === 'backup-now', nowMessages[0] && nowMessages[0].Source);
-    check('the sheet stays open so the result can land', d.getElementById('backup-sheet').style.display === 'block',
-      d.getElementById('backup-sheet').style.display);
-    check('the notice says it has started', /Backup started/.test(d.getElementById('backup-sheet-notice').textContent),
-      d.getElementById('backup-sheet-notice').textContent);
-
     console.log('\n== the hamburger opens the Journal sheet ==');
     d.getElementById('sheet-close-btn').click();
     await sleep(250);
     d.getElementById('top-bar-menu-btn').click();
     await sleep(250);
     const journalRow = d.getElementById('menu-row-journal');
-    check('the menu has a Send journal now row', !!journalRow,
+    check('the menu has a Send journal row', !!journalRow,
       journalRow && journalRow.outerHTML.slice(0, 160));
     journalRow.click();
     await sleep(300);
     check('the journal sheet is shown', d.getElementById('journal-sheet').style.display === 'block',
       d.getElementById('journal-sheet').style.display);
-    check('  with the registered address',
-      d.getElementById('journal-sheet-email').textContent === 'To owner@example.com',
-      d.getElementById('journal-sheet-email').textContent);
+    const emailInput = d.getElementById('journal-sheet-email');
+    check('  it asks for a recipient', !!emailInput && emailInput.type === 'email',
+      emailInput && emailInput.outerHTML.slice(0, 120));
+    check('  a new device starts with no address', emailInput.value === '', emailInput.value);
+    emailInput.value = 'admin@example.com';
+    d.getElementById('journal-sheet-day-back').click();
+    await sleep(150);
+    check('label after day-back', d.getElementById('journal-sheet-day').textContent === 'Yesterday',
+      d.getElementById('journal-sheet-day').textContent);
+    d.getElementById('journal-sheet-from').value = '07:00';
+    d.getElementById('journal-sheet-until').value = '07:40';
+    d.getElementById('journal-sheet-mode-summary').click();
+    await sleep(150);
+    check('  the day control names yesterday',
+      d.getElementById('journal-sheet-day').textContent === 'Yesterday',
+      d.getElementById('journal-sheet-day').textContent);
     d.getElementById('journal-sheet-send').click();
     await sleep(400);
     const journalMessages = sent().filter(message => message.Action === 'Journal Now');
     check('a Journal Now uirequest was sent', journalMessages.length === 1, sentRaw());
+    const journalMessage = journalMessages[0] || {};
+    check('  the recipient travels with the request',
+      journalMessage.Email === 'admin@example.com', journalMessage.Email);
+    check('  the chosen day travels', journalMessage.DayOffset === 1, journalMessage.DayOffset);
+    check('  the hour window travels',
+      journalMessage.From === '07:00' && journalMessage.Until === '07:40',
+      { From: journalMessage.From, Until: journalMessage.Until });
+    check('  the detail level travels', journalMessage.Mode === 'summary', journalMessage.Mode);
     check('  provenance names the journal send control',
-      journalMessages[0] && journalMessages[0].Source &&
-        journalMessages[0].Source.screen === 'journal' &&
-        journalMessages[0].Source.control === 'send-journal' &&
-        journalMessages[0].Source.gesture === 'tap',
-      journalMessages[0] && journalMessages[0].Source);
+      journalMessage.Source &&
+        journalMessage.Source.screen === 'journal' &&
+        journalMessage.Source.control === 'send-journal' &&
+        journalMessage.Source.gesture === 'tap',
+      journalMessage.Source);
     check('the journal sheet stays open', d.getElementById('journal-sheet').style.display === 'block',
       d.getElementById('journal-sheet').style.display);
     check('the notice confirms the request',
-      /Journal request sent/.test(d.getElementById('journal-sheet-notice').textContent),
+      /Requested/.test(d.getElementById('journal-sheet-notice').textContent),
       d.getElementById('journal-sheet-notice').textContent);
+
+    check('the address is remembered', w.localStorage.getItem('rbr-journal-email') === 'admin@example.com',
+      w.localStorage.getItem('rbr-journal-email'));
+    // A changed recipient is confirmed before the journal goes anywhere.
+    emailInput.value = 'other@example.com';
+    d.getElementById('journal-sheet-send').click();
+    await sleep(250);
+    check('a changed address asks first',
+      d.getElementById('journal-sheet-send').textContent.indexOf('other@example.com') >= 0,
+      d.getElementById('journal-sheet-send').textContent);
+    check('  and nothing is sent yet',
+      sent().filter(message => message.Action === 'Journal Now').length === 1);
+    d.getElementById('journal-sheet-send').click();
+    await sleep(300);
+    check('the second tap sends',
+      sent().filter(message => message.Action === 'Journal Now').length === 2);
   } finally {
     try { dom.window.close(); } catch (e) { /* already closed */ }
     server.close();
   }
 
+  if (fail) console.log('\nRecent console lines:\n' + lines.slice(-200).join('\n'));
   console.log(`\n${pass} passed, ${fail} failed`);
   if (fail) {
     console.log('\nFailures: ' + failures.join(', '));

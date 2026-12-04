@@ -15,6 +15,7 @@ The controller directory does NOT need any of the repo's folders (`new-ui/`, `de
 | `zigbee-mesh.py` | Shows the Zigbee mesh as the coordinator sees it — each device's parent, link quality, weak links, and (with `--failures`) which relays are failing to acknowledge | manual |
 | `rbr-dashboard.py` | Terminal dashboard renderer (reads `/tmp/rbr-dashboard.json` written by the controller) | manual |
 | `eventlog.py` | Append-only writer for the controller event journal (see `EVENT-JOURNAL.md`) | auto (rbr-updater.py) |
+| `rbr-hostinfo.py` | Reads `/proc`, wtmp and the journal's last line at controller start: host boot and uptime, whether the previous boot ended in a clean shutdown, and whether the previous controller session stopped on purpose. Feeds `session.start` and `uptime.sample` | auto (rbr-updater.py) |
 | `journal-export.py` | Compacts a journal day into an RBR Studio bundle, with the day's heatlog CSVs and map snapshots (daily timer; see `EVENT-JOURNAL.md`). Emails it when `journal-export-config.json` enables that | auto (rbr-updater.py) |
 | `rbr_mail.py` | Shared SMTP settings, recipient resolution and sending for `rbr-backup.py` and `journal-export.py` | auto (rbr-updater.py) |
 | `dashboard.txt` | Dashboard column headers — read by `rbr-dashboard.py` | manual |
@@ -40,7 +41,9 @@ The controller directory does NOT need any of the repo's folders (`new-ui/`, `de
 | `journal-export-config.json` | The daily journal email toggle and optional recipient; written by `rbr-setup.sh` | live data |
 | `<journal-root>/` | Daily event files and content-addressed map snapshots; delete old days freely | live data |
 | `<journal-root>/exports/` | Daily `.tar.gz` bundles for RBR Studio and statistics; includes the day's heatlog CSVs under `reports/heatlog/`, newest 14 kept by default | live data |
-| `<journal-root>/exports/requests/` | Partial bundles requested from the PWA's **Send journal now** action; newest 14 kept by default | live data |
+| `<journal-root>/exports/requests/` | Bundles requested from the PWA's **Journal** sheet (a day and optional hour window); newest 14 kept by default | live data |
+| `journal-request.json` | The request the background exporter is working from: recipient, day offset, window and detail level; written by the controller | live data |
+| `journal-status.json` | The last Journal request's outcome, for the Journal sheet; written by `journal-export.py` | live data |
 | `volatile-root` | One line: the directory holding the regenerable files below. `rbr-setup.sh` writes `/run/rbr`, which is a tmpfs and is emptied on every reboot. With no such file the paths stay plain names in this directory (what a test machine gets) | generated |
 | `thermometers.json` | Temperature readings — created on first run. In the volatile directory | volatile |
 | `zigbee-temperatures.json` | Zigbee readings written by the bridge, merged by the controller. In the volatile directory | volatile |

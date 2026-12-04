@@ -57,6 +57,19 @@ DECLARATIONS = """
     variable JournalPlanChanged
     variable JournalPlanReason
     variable JournalRequestLast
+    variable ControllerBootMs
+    variable JournalHostText
+    dictionary JournalHostInfo
+    dictionary JournalHost
+    variable JournalHostBoot
+    variable JournalHostBootId
+    variable JournalHostUptimeSec
+    variable JournalUptimeNow
+    variable JournalUptimeLast
+    variable JournalUptimeDue
+    variable JournalControllerSec
+    variable JournalHostSec
+    variable JournalStopReason
 
     dictionary Map
     dictionary Profile
@@ -145,6 +158,7 @@ DRIVER = """
     gosub to JournalRequestRelay
     set JournalPlanReason to `ui:Update Profiles`
     gosub to JournalPlanSnapshot
+    gosub to JournalUptimeSample
     gosub to JournalFlush
     gosub to JournalSessionStop
     stop
@@ -192,6 +206,15 @@ class JournalProbeTests(unittest.TestCase):
             self.assertIn("plan.snapshot", types)
             self.assertEqual(types[-1], "session.stop")
             self.assertEqual([event["seq"] for event in events], list(range(1, len(events) + 1)))
+
+            started = next(event for event in events if event["type"] == "session.start")
+            self.assertIn("controllerBoot", started["data"])
+            sample = next(event for event in events if event["type"] == "uptime.sample")
+            self.assertIn("controllerUptimeSec", sample["data"])
+            self.assertGreaterEqual(sample["data"]["controllerUptimeSec"], 0)
+            stopped = next(event for event in events if event["type"] == "session.stop")
+            self.assertEqual(stopped["data"]["reason"], "controller restart")
+            self.assertIn("controllerUptimeSec", stopped["data"])
 
             request = next(event for event in events if event["type"] == "ui.request")
             self.assertEqual(request["data"]["source"]["screen"], "home")

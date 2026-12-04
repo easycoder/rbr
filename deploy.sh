@@ -146,7 +146,7 @@ rm -rf "$DOCS_BUILD"
 # stamp) is added separately.
 CONTROLLER_FILES=(controller.allspeak deviceControl.allspeak simulator.allspeak \
                   diagnose.allspeak zigbee-bridge.py zigbee-pair.py zigbee-mesh.py \
-                  rbr-dashboard.py heatlog.py eventlog.py journal-export.py dashboard.txt rbr-updater.py \
+                  rbr-dashboard.py heatlog.py eventlog.py rbr-hostinfo.py journal-export.py dashboard.txt rbr-updater.py \
                   rbr-watchdog.sh heatwatch.py rbr-mapbackup.py rbr-backup.py rbr_mail.py \
                   rbr-restore.py rbr-setup.sh rbr-doctor.py rbr-mail-test.py)
 

@@ -1,5 +1,5 @@
 {
-    "#doc": "Journal sheet — send the current day's event journal, up to the moment of the tap, as an emailed bundle. Opened from the menu's Send journal now row.",
+    "#doc": "Journal sheet — email a chosen slice of the controller's event journal to the requester. Opened from the menu's Send journal now row.",
     "#element": "div",
     "@id": "journal-sheet",
     "#": ["$Intro", "$Card", "$Send", "$Notice"],
@@ -11,7 +11,7 @@
         "font-weight": "400",
         "line-height": "1.45",
         "color": "var(--color-text-secondary)",
-        "#content": "Bundle today's events up to now and email them. The bundle carries the event journal, map snapshots and the day's heating CSVs, so a bug report can include the evidence without SSH or a file copy."
+        "#content": "Email a slice of the controller's event journal: the map snapshots, sensor readings and decisions, with the day's heating CSVs. The export runs on the controller and the bundle goes to the address you give."
     },
 
     "$Card": {
@@ -20,14 +20,14 @@
         "border": "1px solid var(--color-border-hairline)",
         "border-radius": "14px",
         "overflow": "hidden",
-        "#": ["$EmailRow"],
+        "#": ["$EmailRow", "$DayRow", "$WindowRow", "$ModeRow", "$ClockRow"],
 
         "$EmailRow": {
             "#element": "div",
             "padding": "14px",
             "display": "flex",
             "flex-direction": "column",
-            "gap": "2px",
+            "gap": "6px",
 
             "$EmailLabel": {
                 "#element": "div",
@@ -38,14 +38,241 @@
                 "letter-spacing": "var(--type-section-label-track)",
                 "#content": "Send to"
             },
-            "$EmailValue": {
-                "#element": "div",
+            "$EmailInput": {
+                "#element": "input",
                 "@id": "journal-sheet-email",
-                "font-size": "14px",
-                "font-weight": "400",
+                "@type": "email",
+                "@placeholder": "you@example.com",
+                "@autocomplete": "email",
+                "padding": "9px 10px",
+                "border-radius": "8px",
+                "background": "var(--color-surface-card)",
+                "border": "1px solid var(--color-border-hairline)",
+                "font-family": "inherit",
+                "font-size": "15px",
+                "font-weight": "500",
                 "color": "var(--color-text-primary)",
-                "#content": "Registered address"
+                "width": "100%",
+                "box-sizing": "border-box"
             }
+        },
+
+        "$DayRow": {
+            "#element": "div",
+            "padding": "14px",
+            "border-top": "1px solid var(--color-border-hairline)",
+            "display": "flex",
+            "align-items": "center",
+            "justify-content": "space-between",
+            "gap": "10px",
+            "#": ["$DayLabel", "$DayControls"],
+
+            "$DayLabel": {
+                "#element": "div",
+                "font-size": "12px",
+                "font-weight": "500",
+                "color": "var(--color-text-meta)",
+                "text-transform": "uppercase",
+                "letter-spacing": "var(--type-section-label-track)",
+                "#content": "Day"
+            },
+            "$DayControls": {
+                "#element": "div",
+                "display": "flex",
+                "align-items": "center",
+                "gap": "10px",
+                "#": ["$DayBack", "$DayValue", "$DayForward"],
+
+                "$DayBack": {
+                    "#element": "button",
+                    "@id": "journal-sheet-day-back",
+                    "@aria-label": "Earlier day",
+                    "width": "34px",
+                    "height": "34px",
+                    "border-radius": "9px",
+                    "border": "1px solid var(--color-border-hairline)",
+                    "background": "var(--color-surface-card)",
+                    "color": "var(--color-text-primary)",
+                    "font-family": "inherit",
+                    "font-size": "18px",
+                    "cursor": "pointer",
+                    "#content": "−"
+                },
+                "$DayValue": {
+                    "#element": "div",
+                    "@id": "journal-sheet-day",
+                    "min-width": "104px",
+                    "text-align": "center",
+                    "font-size": "14px",
+                    "font-weight": "600",
+                    "color": "var(--color-text-primary)"
+                },
+                "$DayForward": {
+                    "#element": "button",
+                    "@id": "journal-sheet-day-forward",
+                    "@aria-label": "Later day",
+                    "width": "34px",
+                    "height": "34px",
+                    "border-radius": "9px",
+                    "border": "1px solid var(--color-border-hairline)",
+                    "background": "var(--color-surface-card)",
+                    "color": "var(--color-text-primary)",
+                    "font-family": "inherit",
+                    "font-size": "18px",
+                    "cursor": "pointer",
+                    "#content": "+"
+                }
+            }
+        },
+
+        "$WindowRow": {
+            "#element": "div",
+            "padding": "14px",
+            "border-top": "1px solid var(--color-border-hairline)",
+            "display": "flex",
+            "flex-direction": "column",
+            "gap": "6px",
+            "#": ["$WindowLabel", "$WindowControls", "$WindowHint"],
+
+            "$WindowLabel": {
+                "#element": "div",
+                "font-size": "12px",
+                "font-weight": "500",
+                "color": "var(--color-text-meta)",
+                "text-transform": "uppercase",
+                "letter-spacing": "var(--type-section-label-track)",
+                "#content": "Between (optional)"
+            },
+            "$WindowControls": {
+                "#element": "div",
+                "display": "flex",
+                "align-items": "center",
+                "gap": "8px",
+                "#": ["$FromInput", "$WindowTo", "$UntilInput"],
+
+                "$FromInput": {
+                    "#element": "input",
+                    "@id": "journal-sheet-from",
+                    "@type": "time",
+                    "padding": "8px 10px",
+                    "border-radius": "8px",
+                    "background": "var(--color-surface-card)",
+                    "border": "1px solid var(--color-border-hairline)",
+                    "font-family": "inherit",
+                    "font-size": "15px",
+                    "font-weight": "600",
+                    "font-variant-numeric": "tabular-nums",
+                    "color": "var(--color-text-primary)"
+                },
+                "$WindowTo": {
+                    "#element": "div",
+                    "font-size": "13px",
+                    "color": "var(--color-text-secondary)",
+                    "#content": "to"
+                },
+                "$UntilInput": {
+                    "#element": "input",
+                    "@id": "journal-sheet-until",
+                    "@type": "time",
+                    "padding": "8px 10px",
+                    "border-radius": "8px",
+                    "background": "var(--color-surface-card)",
+                    "border": "1px solid var(--color-border-hairline)",
+                    "font-family": "inherit",
+                    "font-size": "15px",
+                    "font-weight": "600",
+                    "font-variant-numeric": "tabular-nums",
+                    "color": "var(--color-text-primary)"
+                }
+            },
+            "$WindowHint": {
+                "#element": "div",
+                "font-size": "12px",
+                "color": "var(--color-text-muted)",
+                "#content": "Leave both empty for the whole day, or today up to now."
+            }
+        },
+
+        "$ModeRow": {
+            "#element": "div",
+            "padding": "14px",
+            "border-top": "1px solid var(--color-border-hairline)",
+            "display": "flex",
+            "flex-direction": "column",
+            "gap": "8px",
+            "#": ["$ModeLabel", "$ModeControls"],
+
+            "$ModeLabel": {
+                "#element": "div",
+                "font-size": "12px",
+                "font-weight": "500",
+                "color": "var(--color-text-meta)",
+                "text-transform": "uppercase",
+                "letter-spacing": "var(--type-section-label-track)",
+                "#content": "Detail"
+            },
+            "$ModeControls": {
+                "#element": "div",
+                "display": "flex",
+                "gap": "8px",
+                "#": ["$ModeScenario", "$ModeSummary", "$ModeFull"],
+
+                "$ModeScenario": {
+                    "#element": "button",
+                    "@id": "journal-sheet-mode-scenario",
+                    "flex": "1",
+                    "padding": "8px",
+                    "border-radius": "9px",
+                    "border": "1px solid var(--color-border-hairline)",
+                    "background": "transparent",
+                    "color": "var(--color-text-secondary)",
+                    "font-family": "inherit",
+                    "font-size": "13px",
+                    "font-weight": "500",
+                    "cursor": "pointer",
+                    "#content": "Scenario"
+                },
+                "$ModeSummary": {
+                    "#element": "button",
+                    "@id": "journal-sheet-mode-summary",
+                    "flex": "1",
+                    "padding": "8px",
+                    "border-radius": "9px",
+                    "border": "1px solid var(--color-border-hairline)",
+                    "background": "transparent",
+                    "color": "var(--color-text-secondary)",
+                    "font-family": "inherit",
+                    "font-size": "13px",
+                    "font-weight": "500",
+                    "cursor": "pointer",
+                    "#content": "Summary"
+                },
+                "$ModeFull": {
+                    "#element": "button",
+                    "@id": "journal-sheet-mode-full",
+                    "flex": "1",
+                    "padding": "8px",
+                    "border-radius": "9px",
+                    "border": "1px solid var(--color-border-hairline)",
+                    "background": "transparent",
+                    "color": "var(--color-text-secondary)",
+                    "font-family": "inherit",
+                    "font-size": "13px",
+                    "font-weight": "500",
+                    "cursor": "pointer",
+                    "#content": "Full"
+                }
+            }
+        },
+
+        "$ClockRow": {
+            "#element": "div",
+            "padding": "12px 14px",
+            "border-top": "1px solid var(--color-border-hairline)",
+            "font-size": "12px",
+            "color": "var(--color-text-muted)",
+            "@id": "journal-sheet-clock",
+            "#content": "Controller time"
         }
     },
 
@@ -63,7 +290,7 @@
         "font-size": "14px",
         "font-weight": "500",
         "color": "var(--color-text-primary)",
-        "#content": "Send today's journal now"
+        "#content": "Send journal"
     },
 
     "$Notice": {
@@ -74,6 +301,6 @@
         "font-weight": "400",
         "line-height": "1.4",
         "color": "var(--color-text-muted)",
-        "#content": "The export runs on the controller; the bundle covers the day up to that moment."
+        "#content": "The export runs on the controller; the bundle covers the chosen day and hours."
     }
 }

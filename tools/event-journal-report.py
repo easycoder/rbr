@@ -40,6 +40,19 @@ def measure(root, days=None):
     total_bytes = 0
     total_lines = 0
     bad_lines = 0
+    uptime = {
+        "samples": 0,
+        "last": None,
+        "sessions": 0,
+        "stops": 0,
+        "cleanRestarts": 0,
+        "uncleanRestarts": 0,
+        "hostBoots": [],
+    }
+    host_boots = {}
+
+    def host_boot(boot):
+        return host_boots.setdefault(boot, {"boot": boot})
 
     for day, path in journal_days(root):
         if days is not None and (today - day).days >= days:
@@ -57,15 +70,52 @@ def measure(root, days=None):
                     bad_lines += 1
                     continue
                 kind = event.get("type", "unknown")
+                data = event.get("data") or {}
                 by_type[kind] += 1
                 bytes_by_type[kind] += len(line.encode("utf-8"))
-                room = (event.get("data") or {}).get("room")
+                room = data.get("room")
                 if room:
                     rooms[room] += 1
+                if kind == "uptime.sample":
+                    uptime["samples"] += 1
+                    if "controllerUptimeSec" in data:
+                        uptime["last"] = {
+                            "ts": event.get("ts"),
+                            "controllerUptimeSec": data["controllerUptimeSec"],
+                        }
+                        if "hostUptimeSec" in data:
+                            uptime["last"]["hostUptimeSec"] = data["hostUptimeSec"]
+                    boot = data.get("hostBoot")
+                    if boot is not None:
+                        host_boot(boot).setdefault("evidence", "uptime.sample")
+                elif kind == "session.start":
+                    uptime["sessions"] += 1
+                    previous = data.get("previousSession") or {}
+                    if previous.get("cleanStop") is True:
+                        uptime["cleanRestarts"] += 1
+                    elif previous.get("cleanStop") is False:
+                        uptime["uncleanRestarts"] += 1
+                    boot = data.get("hostBoot")
+                    if boot is not None:
+                        row = host_boot(boot)
+                        for key in ("evidence", "cleanStop", "downtimeSec",
+                                    "bootUptimeSec", "start", "end"):
+                            if key in (data.get("previousBoot") or {}):
+                                row[key] = data["previousBoot"][key]
+                elif kind == "session.stop":
+                    uptime["stops"] += 1
+                    if "controllerUptimeSec" in data:
+                        uptime["last"] = {
+                            "ts": event.get("ts"),
+                            "controllerUptimeSec": data["controllerUptimeSec"],
+                        }
+                        if "hostUptimeSec" in data:
+                            uptime["last"]["hostUptimeSec"] = data["hostUptimeSec"]
         by_day[str(day)] = {"path": str(path), "bytes": size, "events": lines}
         total_bytes += size
         total_lines += lines
 
+    uptime["hostBoots"] = list(host_boots.values())
     maps_dir = root / "maps"
     map_files = list(maps_dir.glob("*.json")) if maps_dir.is_dir() else []
     map_bytes = sum(p.stat().st_size for p in map_files)
@@ -82,6 +132,7 @@ def measure(root, days=None):
         "bytesByType": dict(sorted(bytes_by_type.items(), key=lambda item: item[1], reverse=True)),
         "topRooms": dict(rooms.most_common(12)),
         "maps": {"files": len(map_files), "bytes": map_bytes},
+        "uptime": uptime,
     }
 
 
@@ -92,6 +143,59 @@ def human(size):
             return f"{value:.1f} {unit}" if unit != "B" else f"{int(value)} B"
         value /= 1024
     return f"{value:.1f} GiB"
+
+
+def human_duration(seconds):
+    """A seconds count as days/hours, for an uptime a person reads."""
+    try:
+        seconds = int(seconds)
+    except (TypeError, ValueError):
+        return "unknown"
+    days, rest = divmod(max(0, seconds), 86400)
+    hours, rest = divmod(rest, 3600)
+    minutes = rest // 60
+    if days:
+        return f"{days}d {hours}h"
+    if hours:
+        return f"{hours}h {minutes}m"
+    return f"{minutes}m"
+
+
+def print_uptime(uptime):
+    print()
+    print("uptime:")
+    last = uptime.get("last")
+    if last:
+        print(f"  last {last.get('ts') or 'sample'}")
+        if "controllerUptimeSec" in last:
+            print(f"    controller up {human_duration(last['controllerUptimeSec'])}")
+        if "hostUptimeSec" in last:
+            print(f"    machine up {human_duration(last['hostUptimeSec'])}")
+    elif not uptime.get("sessions") and not uptime.get("stops"):
+        print("  no uptime records (the controller predates uptime.sample)")
+        return
+    clean = uptime.get("cleanRestarts", 0)
+    unclean = uptime.get("uncleanRestarts", 0)
+    unknown = max(0, uptime.get("sessions", 0) - clean - unclean)
+    print(f"  controller starts {uptime.get('sessions', 0)}"
+          f" ({clean} after a clean stop, {unclean} unclean, {unknown} unknown)")
+    if uptime.get("stops"):
+        print(f"  session.stop records {uptime['stops']}")
+    boots = uptime.get("hostBoots") or []
+    if boots:
+        clean_boots = sum(1 for row in boots if row.get("cleanStop") is True)
+        unclean_boots = sum(1 for row in boots if row.get("cleanStop") is False)
+        unknown_boots = len(boots) - clean_boots - unclean_boots
+        print(f"  machine boots {len(boots)}"
+              f" ({clean_boots} after a clean shutdown, {unclean_boots} unclean,"
+              f" {unknown_boots} unknown)")
+        for row in boots:
+            verdict = {True: "clean shutdown", False: "power loss or crash"}.get(
+                row.get("cleanStop"), "unknown")
+            detail = f"    {row.get('boot')}: {verdict}"
+            if row.get("downtimeSec") is not None:
+                detail += f", down {human_duration(row['downtimeSec'])}"
+            print(detail)
 
 
 def print_report(report):
@@ -115,6 +219,7 @@ def print_report(report):
         print("busiest rooms:")
         for room, count in report["topRooms"].items():
             print(f"  {room:<24} {count:>8} events")
+    print_uptime(report["uptime"])
 
 
 def main(argv=None):

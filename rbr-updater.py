@@ -127,6 +127,7 @@ TARBALL_FILES = [
     "rbr-dashboard.py",
     "heatlog.py",
     "eventlog.py",
+    "rbr-hostinfo.py",
     "journal-export.py",
     "dashboard.txt",
     "rbr-updater.py",

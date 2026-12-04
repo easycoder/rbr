@@ -71,8 +71,17 @@
 	button BackupToggleBtn
 	button BackupSendBtn
 	div JournalSheetEl
-	div JournalEmailEl
+	input JournalEmailInput
+	input JournalFromInput
+	input JournalUntilInput
+	div JournalDayValueEl
+	div JournalClockEl
 	div JournalNoticeEl
+	button JournalDayBackBtn
+	button JournalDayForwardBtn
+	button JournalModeScenarioBtn
+	button JournalModeSummaryBtn
+	button JournalModeFullBtn
 	button JournalSendBtn
 !	Owned by the profile-sheet module — declared here so HideAllSheets can
 !	hide it. The module attaches it independently for its own toggling.
@@ -473,6 +482,20 @@
 	variable AccountEmail
 	variable JournalSheetWebson
 	variable JournalSheetOpen
+	variable JournalEmail
+	variable JournalDayOffset
+	variable JournalFrom
+	variable JournalUntil
+	variable JournalMode
+	variable JournalConfirmEmail
+	variable JournalLastEmail
+	variable JournalStatus
+	variable JournalClock
+	variable JournalStatusLine
+	variable JournalFormOK
+	variable JournalAt
+	variable JournalDot
+	variable JournalState
 
 !	Demand-relay state. RequestRelay holds the current map.request value;
 !	the in-flight editing value lives in the device-editor module while
@@ -504,7 +527,7 @@
 !	requestRelay / requestRelayChanged).
 	module DeviceEditorModule
 	variable DeviceResult
-!! @hash 7d7648f8
+!! @hash 2816745b
 !!!
 !! Synchronous bootstrap. Runs from attach-AppRoot down to the final `stop`, building the top bar and registering the MQTT connection. Subsequent control flow is handler-driven (on resume, on click, on mqtt message, on mqtt connect).
 !!
@@ -1068,9 +1091,10 @@ ApplyMapToRooms:
 	if SheetsReady
 	begin
 		if BackupSheetOpen gosub to PaintBackupState
+		if JournalSheetOpen gosub to PaintJournalStatus
 	end
 	return
-!! @hash 73a35a43
+!! @hash 62658060
 !!!
 !! Keep a just-commanded room's optimistic state on the cards until the controller's map agrees.
 !!
@@ -1263,9 +1287,23 @@ BuildHomeScreen:
 	render JournalSheetWebson in SheetContent
 	attach JournalSheetEl to `journal-sheet`
 	set style `display` of JournalSheetEl to `none`
-	attach JournalEmailEl to `journal-sheet-email`
+	attach JournalEmailInput to `journal-sheet-email`
+	attach JournalFromInput to `journal-sheet-from`
+	attach JournalUntilInput to `journal-sheet-until`
+	attach JournalDayValueEl to `journal-sheet-day`
+	attach JournalClockEl to `journal-sheet-clock`
 	attach JournalNoticeEl to `journal-sheet-notice`
+	attach JournalDayBackBtn to `journal-sheet-day-back`
+	attach JournalDayForwardBtn to `journal-sheet-day-forward`
+	attach JournalModeScenarioBtn to `journal-sheet-mode-scenario`
+	attach JournalModeSummaryBtn to `journal-sheet-mode-summary`
+	attach JournalModeFullBtn to `journal-sheet-mode-full`
 	attach JournalSendBtn to `journal-sheet-send`
+	on click JournalDayBackBtn gosub to JournalDayBack
+	on click JournalDayForwardBtn gosub to JournalDayForward
+	on click JournalModeScenarioBtn gosub to JournalModeScenario
+	on click JournalModeSummaryBtn gosub to JournalModeSummary
+	on click JournalModeFullBtn gosub to JournalModeFull
 	on click JournalSendBtn gosub to SendJournalNow
 !	ProfileSheet lives in its own module (profile-sheet.allspeak). It renders its
 !	sheet into the same sheet-content container, attaches its own DOM, and
@@ -1496,7 +1534,7 @@ BuildHomeScreen:
 
 	clear BuildingHome
 	return
-!! @hash f08f2080
+!! @hash 23991370
 !!!
 !! Choose and build the home screen for the current view mode.
 !!
@@ -3423,39 +3461,248 @@ SendBackupNow:
 	return
 !! @hash 288070f2
 !!!
-!! Open the Journal sheet from the menu's Send journal now row.
+!! Open the Journal sheet from the menu's Send journal row.
 !!
-!! The controller exports today's journal up to the moment of the request and emails the bundle. The sheet only shows the registered address and a notice; the export runs on the controller, so it does not wait for a map reply.
+!! The sheet collects a recipient, a day counted back from the controller's own today, an optional HH:MM window and a detail level. The controller does the export and the mailing; the sheet asks and then shows the result the controller publishes. The address is remembered on this device, never on the controller, because it belongs to whoever is asking.
 OpenJournalSheet:
 	if not SheetsReady return
-	if AccountEmail is empty set the content of JournalEmailEl to `Registered address not known yet`
-	else set the content of JournalEmailEl to `To ` cat AccountEmail
-	set the content of JournalNoticeEl to `The export runs on the controller; the bundle covers the day up to the moment you tap.`
+	put 0 into JournalDayOffset
+	put `scenario` into JournalMode
+	put empty into JournalFrom
+	put empty into JournalUntil
+	put empty into JournalConfirmEmail
+	put empty into JournalEmail
+	get JournalEmail from storage as `rbr-journal-email`
+	if JournalEmail is `null` put empty into JournalEmail
+	if JournalEmail is `undefined` put empty into JournalEmail
+	set the content of JournalEmailInput to JournalEmail
+	set the content of JournalFromInput to empty
+	set the content of JournalUntilInput to empty
+	set the content of JournalSendBtn to `Send journal`
+	gosub to PaintJournalSheet
 	gosub to HideAllSheets
 	set JournalSheetOpen
 	set style `display` of JournalSheetEl to `block`
 	set the content of SheetTitleEl to `Journal`
 	gosub to OpenSheet
 	return
-!! @hash 0485f5b2
-!! @verified 0485f5b2
+!! @hash 04a80e5d
 !!!
-!! Ask the controller for today's journal bundle up to now.
+!! Paint the Journal sheet's day label, detail choice, controller clock and last result.
 !!
-!! The export is background work on the controller: it flushes the pending journal, writes a partial bundle and emails it. The sheet reports the request and stays open; there is no reply to wait for.
+!! The day label avoids a date calculation the browser dialect cannot do: the controller resolves the offset. The controller's clock comes with the map because the app's own clock is the phone's, which a remote administrator may share only by accident.
+PaintJournalSheet:
+	if JournalDayOffset is 0 set the content of JournalDayValueEl to `Today (so far)`
+	else if JournalDayOffset is 1 set the content of JournalDayValueEl to `Yesterday`
+	else set the content of JournalDayValueEl to JournalDayOffset cat ` days ago`
+	set style `background` of JournalModeScenarioBtn to `transparent`
+	set style `background` of JournalModeSummaryBtn to `transparent`
+	set style `background` of JournalModeFullBtn to `transparent`
+	set style `color` of JournalModeScenarioBtn to `var(--color-text-secondary)`
+	set style `color` of JournalModeSummaryBtn to `var(--color-text-secondary)`
+	set style `color` of JournalModeFullBtn to `var(--color-text-secondary)`
+	if JournalMode is `scenario`
+	begin
+		set style `background` of JournalModeScenarioBtn to `var(--color-chip-ok-bg)`
+		set style `color` of JournalModeScenarioBtn to `var(--color-text-primary)`
+	end
+	else if JournalMode is `summary`
+	begin
+		set style `background` of JournalModeSummaryBtn to `var(--color-chip-ok-bg)`
+		set style `color` of JournalModeSummaryBtn to `var(--color-text-primary)`
+	end
+	else
+	begin
+		set style `background` of JournalModeFullBtn to `var(--color-chip-ok-bg)`
+		set style `color` of JournalModeFullBtn to `var(--color-text-primary)`
+	end
+	gosub to PaintJournalStatus
+	return
+!! @hash aa844e69
+!!!
+!! Show the controller's clock and the last journal request's result.
+!!
+!! The map carries the clock and the status but never the recipient: it is broadcast to every paired device, and a delegate's address is theirs. A running export says so; a finished one names the day and window; a refusal or failure shows the controller's own words. A confirmation prompt that is up is left alone.
+PaintJournalStatus:
+	if Map has entry `clock` put property `clock` of Map into JournalClock
+	if JournalClock is not empty set the content of JournalClockEl to `Controller time ` cat JournalClock
+	if JournalConfirmEmail is not empty return
+	put empty into JournalStatusLine
+	if Map has entry `journalStatus`
+	begin
+		put property `journalStatus` of Map into JournalStatus
+		if JournalStatus has entry `state`
+		begin
+		put property `state` of JournalStatus into JournalState
+		if JournalState is `running` put `Exporting the journal…` into JournalStatusLine
+		else if JournalState is `sent`
+		begin
+			put `Sent` into JournalStatusLine
+			if JournalStatus has entry `day` put JournalStatusLine cat ` ` cat property `day` of JournalStatus into JournalStatusLine
+			if JournalStatus has entry `from` put JournalStatusLine cat ` ` cat property `from` of JournalStatus cat `–` cat property `to` of JournalStatus into JournalStatusLine
+			put JournalStatusLine cat `. Check your mail.` into JournalStatusLine
+		end
+		else if JournalState is `kept` put `The bundle was too large to email; it is kept on the controller.` into JournalStatusLine
+		else if JournalState is `unavailable` put `No journal for that day or window.` into JournalStatusLine
+		else
+		begin
+			put `The export failed.` into JournalStatusLine
+			if JournalStatus has entry `error` put JournalStatusLine cat ` ` cat property `error` of JournalStatus into JournalStatusLine
+		end
+	end
+	end
+	if JournalStatusLine is empty put `Requests are emailed to the address above.` into JournalStatusLine
+	set the content of JournalNoticeEl to JournalStatusLine
+	return
+!! @hash 0d3fbed1
+!!!
+!! Check the sheet's address and window before asking the controller.
+!!
+!! The controller and the exporter check again; this is the answer a person sees without a round trip. The address needs an @ and a dot after it, and a window is both times or neither.
+ValidateJournalForm:
+	clear JournalFormOK
+	if the length of JournalEmail is less than 5
+	begin
+		set the content of JournalNoticeEl to `Enter the email address to send the journal to.`
+		return
+	end
+	put position of `@` in JournalEmail into JournalAt
+	put position of `.` in JournalEmail into JournalDot
+	if JournalAt is less than 1
+	begin
+		set the content of JournalNoticeEl to `That does not look like an email address.`
+		return
+	end
+	if JournalDot is not greater than JournalAt
+	begin
+		set the content of JournalNoticeEl to `That does not look like an email address.`
+		return
+	end
+	if JournalFrom is empty and JournalUntil is empty
+	begin
+		set JournalFormOK
+		return
+	end
+	if JournalFrom is empty
+	begin
+		set the content of JournalNoticeEl to `Give both times, or leave both empty.`
+		return
+	end
+	if JournalUntil is empty
+	begin
+		set the content of JournalNoticeEl to `Give both times, or leave both empty.`
+		return
+	end
+	if the length of JournalFrom is not 5
+	begin
+		set the content of JournalNoticeEl to `Times must look like HH:MM.`
+		return
+	end
+	if the length of JournalUntil is not 5
+	begin
+		set the content of JournalNoticeEl to `Times must look like HH:MM.`
+		return
+	end
+	if position of `:` in JournalFrom is not 2
+	begin
+		set the content of JournalNoticeEl to `Times must look like HH:MM.`
+		return
+	end
+	if position of `:` in JournalUntil is not 2
+	begin
+		set the content of JournalNoticeEl to `Times must look like HH:MM.`
+		return
+	end
+	if JournalUntil is not greater than JournalFrom
+	begin
+		set the content of JournalNoticeEl to `The end of the window must be after its start.`
+		return
+	end
+	set JournalFormOK
+	return
+!! @hash 3f69ee57
+!!!
+!! Ask the controller for the chosen journal slice.
+!!
+!! The request carries the requester's address; nothing falls back to the system's registered one, which belongs to the owner. A changed address needs a second tap, because a typo would send the journal to a stranger and cannot be recalled.
 SendJournalNow:
+	put JournalEmailInput into JournalEmail
+	put JournalFromInput into JournalFrom
+	put JournalUntilInput into JournalUntil
+	if JournalEmail is `null` put empty into JournalEmail
+	if JournalFrom is `null` put empty into JournalFrom
+	if JournalUntil is `null` put empty into JournalUntil
+	gosub to ValidateJournalForm
+	if not JournalFormOK return
+	get JournalLastEmail from storage as `rbr-journal-email`
+	if JournalLastEmail is `null` put empty into JournalLastEmail
+	if JournalLastEmail is `undefined` put empty into JournalLastEmail
+	if JournalLastEmail is not empty
+	begin
+		if JournalLastEmail is not JournalEmail
+		begin
+			if JournalConfirmEmail is not JournalEmail
+			begin
+				put JournalEmail into JournalConfirmEmail
+				set the content of JournalSendBtn to `Send to ` cat JournalEmail cat `?`
+				set the content of JournalNoticeEl to `Tap again to send the journal to ` cat JournalEmail cat `.`
+				return
+			end
+		end
+	end
+	put empty into JournalConfirmEmail
 	put `{}` into Result
 	set property `Action` of Result to `Journal Now`
+	set property `Email` of Result to JournalEmail
+	set property `DayOffset` of Result to JournalDayOffset
+	if JournalFrom is not empty set property `From` of Result to JournalFrom
+	if JournalUntil is not empty set property `Until` of Result to JournalUntil
+	set property `Mode` of Result to JournalMode
 	set GestureScreen to `journal`
 	set GestureControl to `send-journal`
 	set GestureGesture to `tap`
 	set GesturePending
 	gosub to PostUiRequest
-	if AccountEmail is empty set the content of JournalNoticeEl to `Journal request sent. The controller will email it if a mail address is configured.`
-	else set the content of JournalNoticeEl to `Journal request sent to ` cat AccountEmail cat `. The bundle covers today up to the moment of the request.`
+	put JournalEmail into storage as `rbr-journal-email`
+	set the content of JournalSendBtn to `Send journal`
+	set the content of JournalNoticeEl to `Requested. The controller will email the journal to ` cat JournalEmail cat `.`
 	return
-!! @hash 8709919e
-!! @verified 8709919e
+!! @hash dbd23bbe
+!!!
+!! Step the requested day back one, within the journal's 14-day retention.
+JournalDayBack:
+	if JournalDayOffset is less than 13 add 1 to JournalDayOffset
+	gosub to PaintJournalSheet
+	return
+!! @hash 5224d668
+!!!
+!! Step the requested day forward one, never past today.
+JournalDayForward:
+	if JournalDayOffset is greater than 0 take 1 from JournalDayOffset
+	gosub to PaintJournalSheet
+	return
+!! @hash 53b12753
+!!!
+!! Choose the scenario detail level.
+JournalModeScenario:
+	put `scenario` into JournalMode
+	gosub to PaintJournalSheet
+	return
+!! @hash c82715d1
+!!!
+!! Choose the summary detail level.
+JournalModeSummary:
+	put `summary` into JournalMode
+	gosub to PaintJournalSheet
+	return
+!! @hash 18b09b46
+!!!
+!! Choose the full detail level.
+JournalModeFull:
+	put `full` into JournalMode
+	gosub to PaintJournalSheet
+	return
+!! @hash b4af4157
 !!!
 !! Open the Outside thermometer + frost protection sheet from the menu's Outside row.
 !!

@@ -1,6 +1,6 @@
 # Provisioning a system
 
-How a controller gets an account: what lives in `rbr-users.json`, which parts the web endpoints create, which part nothing creates, and the one command that leaves an entry complete.
+How a controller gets an account: what lives in `rbr-users.json`, which parts the web endpoints create, which part nothing creates, and the one command that leaves an entry complete. Where each secret lives and how to rotate it is [CREDENTIALS.md](CREDENTIALS.md).
 
 ## What an account consists of
 
@@ -42,16 +42,19 @@ Without `--write` it is a dry run: it reports every change it would make and tou
 - **Broker defaults** come from the per-system block first, then the host settings file (`rbrheating.com.txt`), which is what `credentials.php` falls back to. The two cannot drift apart.
 - **Secrets are never printed** — with one exception. A newly generated system password is printed once, because it exists nowhere else and has to be written down at that moment.
 - **The broker login is tested before writing.** It performs a minimal MQTT 3.1.1 CONNECT over TLS on the MQTT port (`--mqtt-port`, default 8883) — not the websocket port served to the UI, which speaks a different protocol — and refuses to write if the broker rejects the credentials, since that is precisely the state that produces a system that pairs and then sits in demo mode.
+- **It prints the broker fence.** Every run for a system, including a `--write` on an entry that is already complete, ends with the `topic readwrite <MAC>/#` line and the `user` block it belongs under, because the broker is a separate machine and this tool cannot add it.
 - **Writes are atomic and ownership-preserving.** This file gates every customer's pairing; a half-written one locks everybody out and the symptom would look like wrong passwords. A timestamped backup is kept, and the result is re-read before success is reported.
-- **Changing a verified system's email or password needs `--force`.**
+- **Changing a verified system's email needs `--force`.** The password is not changed by this tool: `/recover`, with the MAC and the registration email, reissues it.
+- **A token can be rotated.** `--rotate-token` issues a new token and unpairs every device holding the old one; each pairs again with the six-digit password, which is unchanged.
 
 ## What the tool cannot do
 
-It writes the account the UI uses; it does not create or fence accounts on the broker. That lives on the broker host (`rbrheating.duckdns.org`), which is a separate machine from the web host. Today every system shares the single account `rbr`, and separation between systems rests on each UI only knowing its own MAC rather than on an ACL. Genuine isolation between customers would be broker work, not a change to this file.
+It writes the account the UI uses; it does not create or fence accounts on the broker. That lives on the broker host (`rbrheating.duckdns.org`), which is a separate machine from the web host. Every system shares the UI account `rbr`, and the broker's `acl_file` gives that account its own MAC's topics — `topic readwrite <MAC>/#` under the `user rbr` block — while `#` itself belongs only to the bridge account, `rbr-bridge`. A MAC with no grant is denied every publish and subscribe in silence: the UI connects and waits for ever, the controller answers only the doctor's local probe, and nothing in the browser or on the box says why. The broker's log is the only place that names it. That is why the tool prints the line to add.
 
 ## Checklist for a new system
 
 1. Install the controller and note its MAC (`cat ~/rbr/.mac_override`).
-2. On the web host: `./provision-system.py --mac <mac> --email <owner> --write`.
-3. Write down the six-digit password it prints and give it to the owner with the MAC.
-4. In the browser UI, pair with that MAC and password. `credentials.php` now answers, so the app connects rather than falling into demo mode.
+2. On the web host: `./provision-system.py --mac <mac> --email <owner> --write`. It prints the six-digit password and the broker line to add.
+3. On the broker host, put that line under the `user rbr` block in mosquitto's `acl_file` (`/etc/mosquitto/aclfile` on the current broker) and reload mosquitto. The line is `topic readwrite <mac>/#`; it covers both the bare MAC the UI publishes to and the reply topics it subscribes to. Without it the UI pairs and then waits for ever, because every publish and subscribe is denied in silence.
+4. Write down the six-digit password and give it to the owner with the MAC.
+5. In the browser UI, pair with that MAC and password. `credentials.php` now answers, so the app connects rather than falling into demo mode.

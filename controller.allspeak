@@ -328,6 +328,40 @@
     variable JournalPlanChanged
     variable JournalPlanReason
     variable JournalRequestLast
+    variable ControllerBootMs
+    variable JournalHostText
+    dictionary JournalHostInfo
+    dictionary JournalHost
+    variable JournalHostBoot
+    variable JournalHostBootId
+    variable JournalHostUptimeSec
+    variable JournalUptimeNow
+    variable JournalUptimeLast
+    variable JournalUptimeDue
+    variable JournalControllerSec
+    variable JournalHostSec
+    variable JournalStopReason
+    dictionary JournalStatusInfo
+    dictionary JournalStatus
+    dictionary JournalStatusCopy
+    dictionary JournalRequest
+    variable JournalStatusRaw
+    variable JournalStatusText
+    variable LastJournalStatusText
+    variable JournalEmail
+    variable JournalDayOffset
+    variable JournalFrom
+    variable JournalUntil
+    variable JournalMode
+    variable JournalBusy
+    variable JournalBusyAt
+    variable JournalClockText
+    variable JournalAtPos
+    variable JournalDotPos
+    variable JournalEmailValid
+    variable JournalTimesValid
+    variable JournalStatusError
+    variable JournalBusyFor
     variable VolatileRoot
     variable VolatilePrefix
     variable ThermometersPath
@@ -370,6 +404,16 @@
     variable TrvWasRunning
     variable TrvSeen
     variable TrvAge
+    dictionary TrvReportSeen
+    dictionary TrvReportSeenAt
+    variable TrvSeenInt
+    variable TrvSeenSince
+    variable TrvSeenFor
+    variable TrvSetpointMoved
+    variable TrvTargetHundredths
+    variable TrvTargetWhole
+    variable TrvTargetDeg
+    variable TrvTargetFrac
     variable TrvSensorWas
     variable TrvLocalText
     variable TrvLocalTemp
@@ -394,8 +438,8 @@
     variable TrvFallback
     variable TrvFallbackTemp
     variable TrvFallbackWasTemp
-!! @hash 595c0a94
-!! @verified 85d32787
+!! @hash b7d73a56
+!! @verified b7d73a56
 !!!
 !! Basic initialisation.
 !! The system can run either with real hardware or wth a simulator. The latter is chosen if a file 'sim' exists.
@@ -414,6 +458,10 @@
 
 !	Some variables need to be inialised at the start
     set LastMapSave to now
+    ! When this process started. Uptime is measured from here, not from the
+    ! journal's own start-up (which runs after the first control cycle), so a
+    ! slow first cycle does not make the controller look younger than it is.
+    put now into ControllerBootMs
     ! The disk copy's text from last time. It must hold a value before the first
     ! comparison: AllSpeak refuses to compare an unset variable with anything
     ! ("Both items must have a value"), and the guard in HandleMessages compares
@@ -450,8 +498,8 @@
     begin
         if arg 0 is `--no-dashboard` clear DashboardEnabled
     end
-!! @hash 24932080
-!! @verified 4c0b0e93
+!! @hash ed4df4aa
+!! @verified ed4df4aa
 !!!
 !! Load credentials and set up MQTT. Credentials come from the server unless a local 'credentials' file exists.
 !!
@@ -538,6 +586,7 @@ NoCredentials:
 Start:
     gosub to LoadMap
     gosub to LoadBackupState
+    gosub to LoadJournalStatus
     ! Volatile data lives in RAM. The readings as they arrive, the heat-log
     ! change state and the terminal dashboard's JSON are all regenerated within
     ! minutes, and writing them to the card or the disk is the great majority of
@@ -611,8 +660,8 @@ Start:
 !   Walk the list of rooms and process the needs of each one
     gosub to ProcessAllRooms
     gosub to JournalStart
-!! @hash 50b25490
-!! @verified 2e5e5cad
+!! @hash 71df1ed1
+!! @verified 71df1ed1
 !!!
 !! This is the head of each loop.
 !! It waits 5 seconds between runs. This can be adjusted but 5 seconds seems optimal.
@@ -647,6 +696,7 @@ MainLoop:
         gosub to ProcessAllRooms
     end
     gosub to JournalProfileCheck
+    gosub to JournalUptimeCheck
 
     ! Retire one-off overrides that have done their work. This runs every
     ! cycle, not just at the rollover: an override armed for this morning
@@ -677,6 +727,7 @@ MainLoop:
             begin
                 log `Update applied: version ` cat StartedVersion cat ` -> ` cat CurrentVersion
                 log `Restarting to load the new code`
+                put `update ` cat StartedVersion cat ` -> ` cat CurrentVersion into JournalStopReason
                 gosub to JournalSessionStop
                 exit
             end
@@ -793,8 +844,8 @@ MainLoop:
         set MapHasChanged
         clear ImmediateUpdate
     end
-!! @hash 62ee190a
-!! @verified 41ce1852
+!! @hash d9d205ce
+!! @verified d9d205ce
 !!!
 !! Drain the queue of messages received from the UI between MainLoop ticks.
 !!
@@ -947,6 +998,7 @@ HandleMessages:
         ! Pick up a backup that ran, or a setting changed elsewhere, so the
         ! Backups sheet is not showing the previous month's result.
         gosub to LoadBackupState
+        gosub to LoadJournalStatus
         gosub to JournalFlush
     end
 
@@ -967,8 +1019,8 @@ HandleMessages:
         increment S
     end
     go to MainLoop
-!! @hash 213ddd7f
-!! @verified 86f1875f
+!! @hash dcf8e46a
+!! @verified dcf8e46a
 !!!
 !! Load the system map from disk, or build a fresh default map if the file is absent.
 !!
@@ -1051,6 +1103,43 @@ LoadBackupState:
     set MapHasChanged
     return
 !! @hash 33f58893
+!!!
+!! Publish the last journal request's outcome for the Journal sheet.
+!!
+!! `journal-export.py --request` writes `journal-status.json` as it runs and again when it finishes, so reading it once a minute lets the sheet show "running", then "sent" or the failure, without the page asking. The recipient address is deliberately not published: the map is broadcast to every paired device, and a delegate's address is theirs, not the household's. The controller's own journal holds the audit, address included.
+!!
+!! Only the described fields are copied, so the status file and the map can change independently. The map is dirtied only when the display text changes, so a steady state does not push a map once a minute.
+LoadJournalStatus:
+    put `{}` into JournalStatusInfo
+    if file `journal-status.json` exists
+    begin
+        load JournalStatusRaw from `journal-status.json`
+        put json JournalStatusRaw into JournalStatus
+        if JournalStatus has entry `state` set entry `state` of JournalStatusInfo to entry `state` of JournalStatus
+        if JournalStatus has entry `at` set entry `at` of JournalStatusInfo to entry `at` of JournalStatus
+        if JournalStatus has entry `day` set entry `day` of JournalStatusInfo to entry `day` of JournalStatus
+        if JournalStatus has entry `from` set entry `from` of JournalStatusInfo to entry `from` of JournalStatus
+        if JournalStatus has entry `to` set entry `to` of JournalStatusInfo to entry `to` of JournalStatus
+        if JournalStatus has entry `mode` set entry `mode` of JournalStatusInfo to entry `mode` of JournalStatus
+        if JournalStatus has entry `events` set entry `events` of JournalStatusInfo to entry `events` of JournalStatus
+        if JournalStatus has entry `bytes` set entry `bytes` of JournalStatusInfo to entry `bytes` of JournalStatus
+        if JournalStatus has entry `error` set entry `error` of JournalStatusInfo to entry `error` of JournalStatus
+        if JournalStatus has entry `state`
+        begin
+            if entry `state` of JournalStatus is not `running` clear JournalBusy
+        end
+    end
+    put prettify JournalStatusInfo into JournalStatusText
+    if LastJournalStatusText is not empty
+    begin
+        if JournalStatusText is LastJournalStatusText return
+    end
+    put json JournalStatusText into JournalStatusCopy
+    set entry `journalStatus` of Map to JournalStatusCopy
+    put JournalStatusText into LastJournalStatusText
+    set MapHasChanged
+    return
+!! @hash ff09aef4
 !!!
 !! Record the Backups sheet's on/off choice and registered address for rbr-backup.py.
 !!
@@ -2057,39 +2146,70 @@ ProcessReply:
 !! @hash c37a026a
 !! @verified c37a026a
 !!!
-!! Fold a setpoint changed on the valve's own dial back into the schedule.
+!! Adopt a setpoint changed on the valve's own dial only when nothing else explains it.
 !!
-!! `zigbee-trv.json` carries the valve's last reported state. A setpoint that
-!! differs from the last commanded value while the valve is in `heat` is a
-!! local change: adopt it into the current period's temp and the room target,
-!! so the plan and the UI remember it. `off` reports the valve's frost setpoint,
-!! and `auto` is the valve's own schedule; neither is a dial change. A dial
-!! change from a room RBR had switched off turns the room on rather than being
-!! immediately overridden by an off command.
+!! `zigbee-trv.json` carries the valve's last reported state. A dial is not a trained control — the app is — so a change is believed only when it cannot be a command of ours landing late. A battery valve applies a queued command at its next wake and reports the value being replaced until then, which is exactly what a dial turn looks like from here. The routine therefore records every report first: a value first seen is stored with no timestamp and can never be adopted, a value that is *seen to change* becomes a candidate, and a setpoint command of ours clears the record (ProcessTrv) so the report it replaces cannot become one. A candidate is adopted only if it has stood still for ten minutes, differs from the last commanded value by at least a degree, and arrives while the valve is in `heat` and the plan is holding a target — a running period, On or Boost. A Timed gap is at background and an Off room is out of the system; a report there is recorded and ignored, because RBR owns both.
 !!
-!! While the radiator-sensor fallback is running — and on the cycle it ends — the difference is the controller's own setpoint shift, not a hand on the dial, so no adoption is made. Without that guard, entering or leaving the fallback would rewrite the room's schedule with the shifted value.
+!! Adoption writes the value into the current period's temperature and the room's target, so the plan and the UI remember it. `off` reports the valve's frost setpoint and `auto` its own schedule; neither is a dial change.
+!!
+!! While the radiator-sensor fallback is running — and on the cycle it ends — the difference is the controller's own setpoint shift, not a hand on the dial, so no adoption is made. Without that guard, entering or leaving the fallback would rewrite the room's schedule with the shifted value. The report is still recorded before that guard, so the shifted value cannot look new when the fallback ends.
+!!
+!! Appendix
+!!
+!! §1 The 2026-11-24 journal shows this routine adopting the valve's pre-command report at every period boundary (target 20 → 12 → 20 → 12 between 07:00 and 07:46 on KW) and, in that day's map snapshots, rewriting the schedule with it (Dining's 20:00–07:45 period at 16.5 instead of 14, KW's 07:00–17:30 at 12 instead of 11.5, Dining's 11:00–19:45 at 19.0 instead of 5). Those were the old setpoints the valves still reported while our new commands waited for a wake, not hands on a dial. The report of 2026-11-29 asked for the opposite bias: dial changes are rare and untrained, so when in doubt, avoid. A real dial turn is picked up ten minutes later, which is the trade that report accepts.
 SyncTrvLocalSetpoint:
-    ! While the radiator-sensor fallback shifts the setpoint, a difference
-    ! between the plan and the valve is ours, not a hand on the dial; adopting
-    ! it would write the shifted value into the schedule. The exit cycle is
-    ! covered too, while the valve still reports the shifted value.
-    if TrvFallback return
-    if TrvBiasWas is `yes` return
     put entry `trv` of Room into TrvName
     if ZigbeeTrvs has no entry TrvName return
     put entry TrvName of ZigbeeTrvs into TrvState
     put entry `setpoint` of TrvState into TrvReported
     if TrvReported is empty return
+    ! JSON null arrives as this text, and `scale` would stop the controller on it.
+    if TrvReported is `None` return
     put entry `system_mode` of TrvState into TrvStateMode
+    put TrvReported into Temp
+    gosub to ConvertTempToInt
+    put Temp into TrvReportedInt
+
+    ! Record every report before any guard. A value first seen here is not
+    ! evidence of a change: it may be the value our command is about to
+    ! replace, so it is stored with no timestamp and can never be adopted. A
+    ! value that changes later is a candidate and gets a timestamp. §1
+    if TrvReportSeen has no entry TrvName
+    begin
+        set entry TrvName of TrvReportSeen to TrvReportedInt
+        set entry TrvName of TrvReportSeenAt to 0
+        return
+    end
+    put entry TrvName of TrvReportSeen into TrvSeenInt
+    if TrvSeenInt is not TrvReportedInt
+    begin
+        set entry TrvName of TrvReportSeen to TrvReportedInt
+        set entry TrvName of TrvReportSeenAt to now
+        return
+    end
+    put entry TrvName of TrvReportSeenAt into TrvSeenSince
+    if TrvSeenSince is 0 return
+    put now into TrvSeenFor
+    take TrvSeenSince from TrvSeenFor
+    if TrvSeenFor is less than 600000 return
+
+    if TrvFallback return
+    if TrvBiasWas is `yes` return
     if TrvStateMode is not `heat` return
+
+    ! Only a plan that is holding a target can take a dial change. RBR owns the
+    ! background of a Timed gap and the whole of an Off room, and a relay room
+    ! would not be switched on by a radiator knob; a changed report there is
+    ! recorded above and left alone.
+    if Mode is `off` return
+    put -1 into TrvPeriodIdx
+    if Room has entry `period` put entry `period` of Room into TrvPeriodIdx
+    if Mode is `timed` and TrvPeriodIdx is less than 0 return
 
     if Room has no entry `trvsetpoint` put 100 into TrvDelta
     else
     begin
         put entry `trvsetpoint` of Room into TrvSetpointWas
-        put TrvReported into Temp
-        gosub to ConvertTempToInt
-        put Temp into TrvReportedInt
         put TrvSetpointWas into Temp
         gosub to ConvertTempToInt
         put Temp into TrvWasInt
@@ -2103,7 +2223,9 @@ SyncTrvLocalSetpoint:
             put TrvWasInt into TrvDelta
             take TrvReportedInt from TrvDelta
         end
-        if TrvDelta is less than 10 return
+        ! A degree, not a tenth: a small mismatch is more likely the valve's
+        ! own rounding or an old command than a hand on the dial.
+        if TrvDelta is less than 100 return
     end
 
     set entry `trvsetpoint` of Room to TrvReported
@@ -2125,15 +2247,21 @@ SyncTrvLocalSetpoint:
         end
     end
 
-    if Mode is `off`
-    begin
-        set entry `mode` of Room to `on`
-        put `on` into Mode
-    end
     set MapHasChanged
     log `TRV ` cat TrvName cat ` dial setpoint adopted: ` cat TrvReportedText
     gosub to ForceUpdate
     return
+!! @hash 1580149e
+!!!
+!! Forget the report a setpoint command is about to replace.
+!!
+!! `SyncTrvLocalSetpoint` adopts only a report it has seen *change*. The value standing at the valve when a new setpoint is sent is not such a report — it is the value we are replacing — so the record is dropped and the next report seeds afresh. Without this, a candidate that had already stood still for ten minutes would survive a period change and be adopted as soon as the plan moved: a valve still reporting 20 while the schedule asked for 12 would pull the plan back to 20, which is the oscillation recorded on 2026-11-24.
+ForgetTrvReport:
+    if TrvReportSeen has entry TrvName delete entry TrvName of TrvReportSeen
+    if TrvReportSeenAt has entry TrvName delete entry TrvName of TrvReportSeenAt
+    return
+!! @hash c8f47e4a
+!!!
 !! Report how long ago the valve last reported, in milliseconds.
 !!
 !! `zigbee-trv.json` carries `last_seen`, written by the bridge as `time.time()` — a float epoch. A decimal is a string here, so `scale` converts it exactly; `multiply` would call int() on the decimal and stop the controller (2026-11-17, about 45 times an hour). A missing or empty timestamp leaves `TrvAge` empty: there is nothing to age the entry against, and the caller decides whether that is good enough.
@@ -2146,7 +2274,7 @@ TrvReportAge:
     put now into TrvAge
     take TrvSeen from TrvAge
     return
-!! @hash 64107f9d
+!! @hash 570773fd
 !!!
 !! Record the valve's own running state for the page.
 !!
@@ -2469,15 +2597,45 @@ ApplyTrvBiasToSetpoint:
     return
 !! @hash 245f412d
 !!!
+!! Pick the valve setpoint from the same target the relay path decides on.
+!!
+!! A Timed room's plan target is already resolved for this cycle by FindCurrentPeriod — the running period's temperature, the background temperature in a gap, or the period an Advance brings forward — and it is the number SetRelay compares the reading against and the heatlog records. The valve is held at that same number, so the two kinds of actuator behave alike: at background the relay is off and the valve closes at the same temperature. On and Boost hold `Room.target`, the setpoint the user chose.
+!!
+!! `Target` is hundredths of a degree and the bridge wants a one-decimal degree, so the text is rebuilt with the whole/frac idiom from ApplyTrvBiasToSetpoint.
+!!
+!! Appendix
+!!
+!! §1 Until 2026-11-29 the gap case read `Room.target`, and nothing writes the resolved background target into it. A gap therefore sent the valve the last stored comfort temperature — the previous period's, or the last value a dial adoption had written. Rooms stayed at 19–21 °C all night with the relay off, the heatlog at 12, and the card showing "Off until 08:30" beside the valve's own "heating" (the Newton12 report of 2026-11-29). Reading `Room.target` here is wrong in a running period too: it ignores an override that moved the effective period, which the card already projects.
+!!
+!! §2 In a gap the background temperature is recomputed rather than read from `Target`: all variables are global, and a room with no periods leaves `Target` holding whatever the previous room left.
+ChooseTrvSetpoint:
+    put empty into TrvSetpoint
+    if Mode is `timed`
+    begin
+        put -1 into TrvPeriodIdx
+        if Room has entry `period` put entry `period` of Room into TrvPeriodIdx
+        ! §2
+        if TrvPeriodIdx is less than 0 gosub to PeriodsBackgroundTarget
+        ! §1
+        put Target into TrvTargetHundredths
+        put TrvTargetHundredths into TrvTargetWhole
+        divide TrvTargetWhole by 100
+        put TrvTargetWhole into TrvTargetDeg
+        multiply TrvTargetWhole by 100
+        put TrvTargetHundredths into TrvTargetFrac
+        take TrvTargetWhole from TrvTargetFrac
+        divide TrvTargetFrac by 10
+        put TrvTargetDeg cat `.` cat TrvTargetFrac into TrvSetpoint
+        return
+    end
+    if Room has entry `target` put entry `target` of Room into TrvSetpoint
+    if TrvSetpoint is empty put 20 into TrvSetpoint
+    return
+!! @hash 90af90f0
+!!!
 !! Drive a room whose actuator is a self-contained TRV.
 !!
-!! The valve is sent its target as `occupied_heating_setpoint` and `heat` while
-!! the room is being controlled, `off` when the mode is off, the sensor is
-!! stale, or the room is already in warn/fail. Unlike a relay, the valve does
-!! its own modulation, so the command is sent only when the target/mode
-!! changes, plus a 10-minute keepalive for a battery device. The bridge replies
-!! `accepted`/`queued` immediately; a queued command is a success, and only a
-!! missing/bridge-error reply increments `trvfails`.
+!! The valve is sent the plan's target — the period's temperature, the background temperature in a gap, or the held setpoint in On/Boost (ChooseTrvSetpoint) — as `occupied_heating_setpoint`, with `heat` while the controller is holding a target and `off` when the mode is off, the sensor is stale, or the room is already in warn/fail. Unlike a relay, the valve does its own modulation, so the command is sent only when the target/mode changes, plus a 10-minute keepalive for a battery device. The bridge replies `accepted`/`queued` immediately; a queued command is a success, and only a missing/bridge-error reply increments `trvfails`.
 !!
 !! A room whose `sensor` is a separate thermometer does not have to let the
 !! valve trust its own sensor: the controller tells the valve to use the room
@@ -2493,24 +2651,11 @@ ApplyTrvBiasToSetpoint:
 !!
 !! The wider exception is the radiator-sensor fallback: when the room thermometer is stale but the valve is reporting, the valve keeps its own sensor and its setpoint is shifted by the learned offset, so its thermostat holds the room at the plan's target (ApplyTrvBiasToSetpoint). A sensor change is itself a command, so entering or leaving the fallback does not wait for the 10-minute keepalive.
 ProcessTrv:
+    put entry `trv` of Room into TrvName
     gosub to ProcessTrvState
     gosub to LearnTrvBias
     gosub to SyncTrvLocalSetpoint
-    put empty into TrvSetpoint
-    put -1 into TrvPeriodIdx
-    if Room has entry `period` put entry `period` of Room into TrvPeriodIdx
-    if Mode is `timed` and Room has entry `periods` and TrvPeriodIdx is not less than 0
-    begin
-        put entry `periods` of Room into TrvPeriods
-        if TrvPeriodIdx is less than the count of TrvPeriods
-        begin
-            put item TrvPeriodIdx of TrvPeriods into TrvPeriod
-            put entry `temp` of TrvPeriod into TrvSetpoint
-        end
-    end
-    if TrvSetpoint is empty and Room has entry `target`
-        put entry `target` of Room into TrvSetpoint
-    if TrvSetpoint is empty put 20 into TrvSetpoint
+    gosub to ChooseTrvSetpoint
     if TrvFallback gosub to ApplyTrvBiasToSetpoint
 
     if Mode is `off` put `off` into TrvMode
@@ -2540,8 +2685,13 @@ ProcessTrv:
     put 0 into TrvCommandAt
     if Room has entry `trvcommandat` put entry `trvcommandat` of Room into TrvCommandAt
 
+    clear TrvSetpointMoved
     clear TrvNeedsCommand
-    if TrvSetpointWas is empty set TrvNeedsCommand
+    if TrvSetpointWas is empty
+    begin
+        set TrvNeedsCommand
+        set TrvSetpointMoved
+    end
     else
     begin
         put TrvSetpoint into Temp
@@ -2560,7 +2710,11 @@ ProcessTrv:
             put TrvSetpointWasInt into TrvDelta
             take TrvSetpointInt from TrvDelta
         end
-        if TrvDelta is greater than 25 set TrvNeedsCommand
+        if TrvDelta is greater than 25
+        begin
+            set TrvNeedsCommand
+            set TrvSetpointMoved
+        end
     end
     if TrvModeWas is not TrvMode set TrvNeedsCommand
     ! A sensor change is a command even when setpoint and mode are unchanged:
@@ -2643,6 +2797,11 @@ ProcessTrv:
         set entry `trvmode` of Room to TrvMode
         set entry `trvsensor` of Room to TrvSensorMode
         if TrvReplyValue has entry `setpoint` set entry `trvsetpoint` of Room to entry `setpoint` of TrvReplyValue
+        ! A changed setpoint starts a new question: whatever the valve reported
+        ! before this command is about to be replaced, so that report must not
+        ! become a dial-change candidate. ForgetTrvReport drops the record and
+        ! SyncTrvLocalSetpoint seeds from the next report.
+        if TrvSetpointMoved gosub to ForgetTrvReport
     end
     if TrvExternal is not empty
     begin
@@ -2650,7 +2809,7 @@ ProcessTrv:
         set entry `trvextat` of Room to now
     end
     return
-!! @hash 04eca1c1
+!! @hash c685e89a
 !!!
 !! Drive the optional boiler request relay that turns the central heat source on whenever any room is demanding heat.
 !!
@@ -2992,8 +3151,11 @@ PrepareMapForDisk:
     gosub to CommitRooms
     put prettify Map into MapDiskText
     put json MapDiskText into MapDisk
-    ! Backup status is display state for the UI, not part of the plan.
+    ! Backup status, the journal result and the controller clock are display
+    ! state for the UI, not part of the plan.
     if MapDisk has entry `backup` delete entry `backup` of MapDisk
+    if MapDisk has entry `journalStatus` delete entry `journalStatus` of MapDisk
+    if MapDisk has entry `clock` delete entry `clock` of MapDisk
     put entry `profiles` of MapDisk into DiskProfiles
     set DPIdx to 0
     while DPIdx is less than the count of DiskProfiles
@@ -3062,8 +3224,8 @@ PrepareMapForDisk:
     set entry `rooms` of MapDisk to DiskIdentity
     put prettify MapDisk into MapDiskText
     return
-!! @hash 3cedc51b
-!! @verified 6a2faafc
+!! @hash 94457e69
+!! @verified 94457e69
 !!!
 !! Trigger an immediate UI update by setting both ImmediateUpdate (which short-circuits MainLoop's 5-second wait) and MapHasChanged (which makes SendMapToUI actually push). 
 !!
@@ -3890,7 +4052,7 @@ NormaliseSystemType:
 !!
 !! Action names are normalised so the UI can be upgraded incrementally — `request`, `addroom`, `rooms`, `system name`, etc. all map to their canonical forms.
 !!
-!! Supported actions: `System Name` (renames the system, sets its heating type and the system-wide On cap — see ApplySystemName), `Request Relay` (sets the boiler-request relay name), `Add Room` (appends a room spec), `Update Rooms` (replaces the shared room identity list, used by add/delete/reorder), `Select Profile` (switches active profile), `Update Profiles` (rewrites the shared room list, the profiles list and the optional calendar), `Operating Mode` (per-room mode change), `Room Override` (arms or clears a one-off schedule tweak for a room), `Backup` (save the monthly email setting), `Backup Now` (email a monthly archive immediately), `Journal Now` (export today's events up to now and email them), and `Test`.
+!! Supported actions: `System Name` (renames the system, sets its heating type and the system-wide On cap — see ApplySystemName), `Request Relay` (sets the boiler-request relay name), `Add Room` (appends a room spec), `Update Rooms` (replaces the shared room identity list, used by add/delete/reorder), `Select Profile` (switches active profile), `Update Profiles` (rewrites the shared room list, the profiles list and the optional calendar), `Operating Mode` (per-room mode change), `Room Override` (arms or clears a one-off schedule tweak for a room), `Backup` (save the monthly email setting), `Backup Now` (email a monthly archive immediately), `Journal Now` (export a requested slice — the requester's email address, a day up to 14 back, an optional HH:MM window and a detail level — and email it), and `Test`.
 !!
 !! `System Name` also carries `onmax`, the system-wide maximum time in On. Entering `on` records `onprevmode` (the mode to return to) and, when the cap is finite, `onuntil`; leaving On clears both, and ProcessRoom returns the room to `onprevmode` when the deadline passes.
 !!
@@ -4275,22 +4437,214 @@ ProcessUIRequest:
     end
     else if Action is `Journal Now`
     begin
-        ! Flush first, so the bundle includes this request and the events
-        ! leading up to it. Exporting today's file to the requests folder
-        ! keeps the daily bundle for the timer intact.
-        log `Journal: requested from the UI`
-        gosub to JournalFlush
-        system background `python3 journal-export.py --now --email-now`
+        gosub to RequestJournalExport
     end
     else log `UIRequest rejected: unsupported action ` cat Action
-!! @hash 5de3ef56
-!! @verified 1a3b523f
+!! @hash e2038c7c
+!! @verified e2038c7c
+!!!
+!! Publish a refused journal request and say why.
+!!
+!! The sheet validates the address, the day and the window before it sends; this is the controller's own answer when something else reaches it. It is display-only, and the next LoadJournalStatus replaces it with the last real run from journal-status.json.
+JournalRequestRefused:
+    reset JournalStatusInfo
+    set entry `state` of JournalStatusInfo to `failed`
+    set entry `error` of JournalStatusInfo to JournalStatusError
+    put prettify JournalStatusInfo into JournalStatusText
+    put json JournalStatusText into JournalStatusCopy
+    set entry `journalStatus` of Map to JournalStatusCopy
+    put JournalStatusText into LastJournalStatusText
+    log `Journal request rejected: ` cat JournalStatusError
+    gosub to ForceUpdate
+    return
+!! @hash 26679d84
+!!!
+!! Export a requested journal slice and email it to the requester.
+!!
+!! The request names the address the bundle goes to, so an installation needs no email of its own and the controller needs no idea who is asking: the keys that reach this MQTT topic are the authority. The day is an offset from the controller's own today (0 is today so far), and an optional HH:MM window keeps a request to the hours that matter. The sheet validates these, the controller checks the shape again because the values are written to a file and mailed, and journal-export.py validates them properly.
+!!
+!! The export is a detached Python process: it writes the bundle, mails it, and records the result in journal-status.json, which LoadJournalStatus publishes. The controller records the intent in its own journal and starts it.
+!!
+!! Appendix
+!!
+!! §1 The recipient is not published in the map (see LoadJournalStatus), but it is recorded in the journal event: the installation's own journal is the audit of what left and where it went.
+!!
+!! §2 Times are compared as text, which orders them correctly only when both are zero-padded HH:MM. The length and colon checks make that the only shape accepted here; the exporter is the final judge.
+RequestJournalExport:
+    put empty into JournalEmail
+    put 0 into JournalDayOffset
+    put empty into JournalFrom
+    put empty into JournalUntil
+    put `scenario` into JournalMode
+
+    if Message has entry `Email` put entry `Email` of Message into JournalEmail
+    else if Message has entry `email` put entry `email` of Message into JournalEmail
+    if Message has entry `DayOffset` put entry `DayOffset` of Message into Value
+    else if Message has entry `dayOffset` put entry `dayOffset` of Message into Value
+    else put `0` into Value
+    if Value is empty put `0` into Value
+    if Value is not numeric
+    begin
+        put `the day must be a number of days back` into JournalStatusError
+        gosub to JournalRequestRefused
+        return
+    end
+    put the value of Value into JournalDayOffset
+    if JournalDayOffset is less than 0 or JournalDayOffset is greater than 13
+    begin
+        put `the journal keeps 14 days` into JournalStatusError
+        gosub to JournalRequestRefused
+        return
+    end
+
+    if Message has entry `From` put entry `From` of Message into JournalFrom
+    else if Message has entry `from` put entry `from` of Message into JournalFrom
+    if Message has entry `Until` put entry `Until` of Message into JournalUntil
+    else if Message has entry `until` put entry `until` of Message into JournalUntil
+    if Message has entry `Mode` put entry `Mode` of Message into Value
+    else if Message has entry `mode` put entry `mode` of Message into Value
+    else put `scenario` into Value
+    put lowercase Value into Value
+    if Value is `scenario` put `scenario` into JournalMode
+    else if Value is `summary` put `summary` into JournalMode
+    else if Value is `full` put `full` into JournalMode
+    else
+    begin
+        put `unknown detail level ` cat Value into JournalStatusError
+        gosub to JournalRequestRefused
+        return
+    end
+
+    ! The address is the requester's; nothing falls back to the registered one.
+    put `no` into JournalEmailValid
+    if the length of JournalEmail is greater than 4
+    begin
+        put position of ` ` in JournalEmail into JournalAtPos
+        if JournalAtPos is less than 0
+        begin
+            put position of `@` in JournalEmail into JournalAtPos
+            put position of `.` in JournalEmail into JournalDotPos
+            if JournalAtPos is greater than 0
+                if JournalDotPos is greater than JournalAtPos
+                    put `yes` into JournalEmailValid
+        end
+    end
+    if JournalEmailValid is not `yes`
+    begin
+        put `an email address for the requester is required` into JournalStatusError
+        gosub to JournalRequestRefused
+        return
+    end
+
+    ! A window is both times or neither. Shape only; the exporter owns the
+    ! real check. §2
+    clear JournalTimesValid
+    if JournalFrom is empty and JournalUntil is empty set JournalTimesValid
+    if JournalFrom is not empty and JournalUntil is not empty
+    begin
+        if the length of JournalFrom is not 5
+        begin
+            put `times must look like HH:MM` into JournalStatusError
+            gosub to JournalRequestRefused
+            return
+        end
+        if the length of JournalUntil is not 5
+        begin
+            put `times must look like HH:MM` into JournalStatusError
+            gosub to JournalRequestRefused
+            return
+        end
+        if position of `:` in JournalFrom is not 2
+        begin
+            put `times must look like HH:MM` into JournalStatusError
+            gosub to JournalRequestRefused
+            return
+        end
+        if position of `:` in JournalUntil is not 2
+        begin
+            put `times must look like HH:MM` into JournalStatusError
+            gosub to JournalRequestRefused
+            return
+        end
+        if JournalUntil is not greater than JournalFrom
+        begin
+            put `the end of the window must be after its start` into JournalStatusError
+            gosub to JournalRequestRefused
+            return
+        end
+        set JournalTimesValid
+    end
+    if not JournalTimesValid
+    begin
+        put `give both times or neither` into JournalStatusError
+        gosub to JournalRequestRefused
+        return
+    end
+
+    if not JournalEnabled
+    begin
+        put `the event journal is not enabled on this controller` into JournalStatusError
+        gosub to JournalRequestRefused
+        return
+    end
+
+    if JournalBusy
+    begin
+        put now into JournalBusyFor
+        take JournalBusyAt from JournalBusyFor
+        if JournalBusyFor is less than 300000
+        begin
+            put `a journal export is already running` into JournalStatusError
+            gosub to JournalRequestRefused
+            return
+        end
+        clear JournalBusy
+    end
+
+    reset JournalRequest
+    set entry `email` of JournalRequest to JournalEmail
+    set entry `day_offset` of JournalRequest to JournalDayOffset
+    if JournalFrom is not empty set entry `from` of JournalRequest to JournalFrom
+    if JournalUntil is not empty set entry `to` of JournalRequest to JournalUntil
+    set entry `mode` of JournalRequest to JournalMode
+    save prettify JournalRequest to `journal-request.json`
+
+    ! The installation's own record of what left, and where it went. §1
+    reset JournalData
+    set entry `dayOffset` of JournalData to JournalDayOffset
+    set entry `from` of JournalData to JournalFrom
+    set entry `to` of JournalData to JournalUntil
+    set entry `mode` of JournalData to JournalMode
+    set entry `email` of JournalData to JournalEmail
+    put `journal.export` into JournalType
+    gosub to JournalWrite
+    gosub to JournalFlush
+
+    set JournalBusy
+    put now into JournalBusyAt
+    reset JournalStatusInfo
+    set entry `state` of JournalStatusInfo to `running`
+    put prettify JournalStatusInfo into JournalStatusText
+    put json JournalStatusText into JournalStatusCopy
+    set entry `journalStatus` of Map to JournalStatusCopy
+    put JournalStatusText into LastJournalStatusText
+    gosub to ForceUpdate
+    log `Journal: requested to ` cat JournalEmail
+    system background `python3 journal-export.py --request journal-request.json --quiet`
+    return
+!! @hash 10eb1e6b
 !!!
 !! Push to every connected UI. If MapHasChanged the full map is sent; otherwise an empty payload goes out as a heartbeat reply (the UI uses any reply to keep its alive indicator green and its stall watchdog quiet).
 !!
 !! Iterates the Senders dictionary, which HandleMessages prunes of any sender silent for over 100 seconds. Clears MapHasChanged after the push so subsequent calls in the same tick cycle don't re-send the same map.
 SendMapToUI:
     gosub to CommitRooms
+    ! The app's own clock is its device's, which a remote administrator may
+    ! share only by accident; the journal and the schedules are the
+    ! controller's local time. Carry that clock with each real map so the
+    ! Journal sheet can name the times it is asking about. Display only.
+    put datime now format `%Y-%m-%d %H:%M` into JournalClockText
+    set entry `clock` of Map to JournalClockText
     if MapHasChanged set MessageText to Map else set MessageText to empty
     clear MapHasChanged
     put the keys of Senders into SenderKeys
@@ -4307,8 +4661,8 @@ SendMapToUI:
     end
     increment UpdateCount
     return
-!! @hash 38036373
-!! @verified a4fc17e8
+!! @hash 31504eed
+!! @verified 31504eed
 !!!
 !! Send a single MessageText payload to one Sender over MQTT.
 !!
@@ -4480,12 +4834,20 @@ JournalStart:
     begin
         set JournalEnabled
         put now into JournalBoot
+        put JournalBoot into JournalUptimeLast
+        if ControllerBootMs is empty put JournalBoot into ControllerBootMs
         set JournalSeq to 0
         set JournalBatchSeq to 0
         reset JournalEvents
         reset JournalRooms
         reset JournalSensors
         clear JournalPending
+        put empty into JournalHostText
+        set JournalHostBoot to empty
+        set JournalHostBootId to empty
+        set JournalHostUptimeSec to empty
+        put empty into JournalStopReason
+        reset JournalHostInfo
         log `Event journal enabled, root ` cat JournalRoot
     end
     else
@@ -4493,6 +4855,7 @@ JournalStart:
         log `Event journal disabled: eventlog.py not found (release not fully applied?)`
         return
     end
+    gosub to JournalHostCapture
     reset JournalData
     if StartedVersion is not empty set entry `version` of JournalData to StartedVersion
     if Map has entry `name` set entry `system` of JournalData to entry `name` of Map
@@ -4501,6 +4864,12 @@ JournalStart:
     gosub to JournalProfileLabel
     if JournalProfileName is not empty set entry `profile` of JournalData to JournalProfileName
     set entry `journalRoot` of JournalData to JournalRoot
+    set entry `controllerBoot` of JournalData to ControllerBootMs
+    if JournalHostBoot is not empty set entry `hostBoot` of JournalData to JournalHostBoot
+    if JournalHostUptimeSec is not empty set entry `hostUptimeSec` of JournalData to JournalHostUptimeSec
+    if JournalHostBootId is not empty set entry `bootId` of JournalData to JournalHostBootId
+    if JournalHostInfo has entry `previousBoot` set entry `previousBoot` of JournalData to entry `previousBoot` of JournalHostInfo
+    if JournalHostInfo has entry `previousSession` set entry `previousSession` of JournalData to entry `previousSession` of JournalHostInfo
     put prettify Map into JournalMapText
     put json JournalMapText into JournalMapCopy
     set entry `map` of JournalData to JournalMapCopy
@@ -4509,18 +4878,109 @@ JournalStart:
     put SelectedProfile into JournalProfileWas
     gosub to JournalFlush
     return
-!! @hash 1f713747
+!! @hash 94770441
+!!!
+!! Read the host's boot and uptime facts at start-up, and keep the ones the journal publishes.
+!!
+!! rbr-hostinfo.py is a short-lived Python child because /proc, wtmp and the last line of the
+!! journal are not things AllSpeak can read for itself. It prints one JSON object; the host
+!! fields are then simply absent from this session when the helper is missing (an older
+!! release, or a probe carrying only the journal routines), which is a gap in the uptime
+!! series rather than a reason for the controller to stop. Nothing is written to disk, so
+!! there is no stale record to mistake for a fresh one.
+JournalHostCapture:
+    if file `rbr-hostinfo.py` exists
+    begin
+        put system `python3 rbr-hostinfo.py --journal-root "` cat JournalRoot cat `"` into JournalHostText
+    end
+    if JournalHostText is empty return
+    put trim JournalHostText into JournalHostText
+    if left 1 of JournalHostText is not `{` return
+    put json JournalHostText into JournalHostInfo
+    if JournalHostInfo has entry `host`
+    begin
+        put entry `host` of JournalHostInfo into JournalHost
+        if JournalHost has entry `boot` set JournalHostBoot to entry `boot` of JournalHost
+        if JournalHost has entry `uptimeSec` set JournalHostUptimeSec to entry `uptimeSec` of JournalHost
+        if JournalHost has entry `bootId` set JournalHostBootId to entry `bootId` of JournalHost
+    end
+    return
+!! @hash b83f06e9
 !!!
 !! The session's closing record, written before a restart so the journal marks the gap.
+!!
+!! The reason is set by the caller when it knows one (an applied update names both
+!! versions); otherwise it is the plain controller restart. The uptimes put the
+!! session's length in the record, and they are what an export pairs with the next
+!! session.start to show how long the controller was down.
 JournalSessionStop:
     if not JournalEnabled return
     reset JournalData
-    set entry `reason` of JournalData to `controller restart`
+    if JournalStopReason is empty put `controller restart` into JournalStopReason
+    set entry `reason` of JournalData to JournalStopReason
+    put now into JournalUptimeNow
+    if ControllerBootMs is empty put JournalUptimeNow into ControllerBootMs
+    put JournalUptimeNow into JournalControllerSec
+    subtract ControllerBootMs from JournalControllerSec
+    divide JournalControllerSec by 1000
+    set entry `controllerUptimeSec` of JournalData to JournalControllerSec
+    if JournalHostBoot is not empty
+    begin
+        put JournalUptimeNow into JournalHostSec
+        subtract JournalHostBoot from JournalHostSec
+        divide JournalHostSec by 1000
+        set entry `hostUptimeSec` of JournalData to JournalHostSec
+    end
     set JournalType to `session.stop`
     gosub to JournalWrite
     gosub to JournalFlush
+    put empty into JournalStopReason
     return
-!! @hash 00efd8bb
+!! @hash 19c6cd89
+!!!
+!! Record the current uptimes at most once an hour, so a long-running session leaves a series.
+!!
+!! Without a series a day file can only say when the controller started, not how long it
+!! had been up at any point in the day; a day that never restarts would otherwise carry one
+!! uptime at midnight and nothing else. The check costs a subtraction per five-second cycle
+!! and writes about 24 small lines a day.
+JournalUptimeCheck:
+    if not JournalEnabled return
+    put now into JournalUptimeNow
+    if JournalUptimeLast is empty put JournalUptimeNow into JournalUptimeLast
+    put JournalUptimeNow into JournalUptimeDue
+    subtract JournalUptimeLast from JournalUptimeDue
+    if JournalUptimeDue is less than 3600000 return
+    gosub to JournalUptimeSample
+    put JournalUptimeNow into JournalUptimeLast
+    return
+!! @hash cb1331c7
+!!!
+!! Write one uptime.sample line: the controller's age and the machine's, with the boot identities.
+JournalUptimeSample:
+    if not JournalEnabled return
+    put now into JournalUptimeNow
+    reset JournalData
+    if ControllerBootMs is not empty
+    begin
+        put JournalUptimeNow into JournalControllerSec
+        subtract ControllerBootMs from JournalControllerSec
+        divide JournalControllerSec by 1000
+        set entry `controllerBoot` of JournalData to ControllerBootMs
+        set entry `controllerUptimeSec` of JournalData to JournalControllerSec
+    end
+    if JournalHostBoot is not empty
+    begin
+        put JournalUptimeNow into JournalHostSec
+        subtract JournalHostBoot from JournalHostSec
+        divide JournalHostSec by 1000
+        set entry `hostBoot` of JournalData to JournalHostBoot
+        set entry `hostUptimeSec` of JournalData to JournalHostSec
+    end
+    set JournalType to `uptime.sample`
+    gosub to JournalWrite
+    return
+!! @hash 365f5019
 !!!
 !! Append one event to the in-memory batch; the caller has set JournalType and JournalData.
 !!

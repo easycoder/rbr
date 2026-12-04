@@ -1,22 +1,19 @@
-# 2026-11-19 — A stale room heats from the radiator's own sensor
+# 2026-12-04 — The journal records uptime, and how the last restart ended
 
-**Action:** `./deploy.sh` (the controller restarts and picks up the new logic), then reload the app once on the phone. Nothing else is needed: the offset starts learning from the next cycle. Give it a few minutes of both sensors reporting before a fallback can run, because it refuses to delegate until it has four paired samples.
+**Action:** deploy the release (`./deploy.sh --release`) so a controller receives `rbr-hostinfo.py`; the hourly updater can deliver it too. Nothing to configure, rebuild or install by hand. The controller restarts onto the new code, and the first session after that is the first with the uptime fields.
 
 ## What changed
 
-When a room thermometer goes quiet, the controller used to hold the room off. It now hands the thermostat to the room's self-contained valve, if it has one:
-
-- **Learns the offset.** While both sensors report, it keeps a slow mean of `room − valve-local` (samples capped at ±5 °C), with a min/max envelope around it. Stored on the room as `trvbias`, `trvbiasn`, `trvbiasmin`, `trvbiasmax`, `trvbiasat`, `trvbiasvalve`; a replaced valve resets the estimate.
-- **Delegates the thermostat.** With the room reading stale and the valve reporting, it leaves the valve on its own sensor (`local`) and sends a setpoint of *plan target − offset*, so the valve's own reading lands the room on the target. It needs four samples, an offset within 5 °C, a spread within 2.5 °C, a live valve report, and — on the first cycle of an outage — a valve reading no more than 5 °C above the room's last known value. It gives the room back the moment the thermometer reports, and never outlives the plan (Timed only inside a period; On and Boost already carry their own deadlines).
-- **Says so.** The room carries `trvfallback` / `trvfallbacktemp`; the card's warning row reads **Radiator sensor in use** rather than `No recent change`, and the Info sheet gains a **HEATING SENSOR** row showing `Radiator — est. N °C` (an estimate, not a measurement). The journal's `room.state` record carries both fields, and the controller log prints one line when the fallback starts and when it ends.
-- **Does not touch the schedule.** The dial-adoption guard now ignores a setpoint difference while the fallback is (or was just) shifting it, so the shifted value can never be written into a period target.
-
-The learned fields are identity and survive a materialise; the two display fields are recomputed each cycle and stripped from `map.json`. Deleting the `trvbias*` fields from a room forces a fresh estimate.
+- **Uptime.** `session.start` carries `controllerBoot`, `hostBoot`, `hostUptimeSec` and `bootId`; `session.stop` carries `controllerUptimeSec` and `hostUptimeSec` and names the version change on an update; a new `uptime.sample` event is written at most once an hour. A day without a restart therefore carries about 24 samples, so uptime is a series rather than one midnight figure.
+- **Restart classification.** `rbr-hostinfo.py` reads `/proc`, `/var/log/wtmp` and the journal's last line at start-up. `previousBoot` says whether the machine's previous boot ended with a shutdown record — clean means a requested shutdown, reboot, power button or UPS; no record means a power failure, reset or kernel crash. It says `unknown` when wtmp cannot answer, and claims `downtimeSec`/`bootUptimeSec` only for a clean stop. `previousSession` says whether the previous controller session ended with a `session.stop` (a requested restart for an update) or simply stopped writing.
+- **Daily export.** `manifest.json` gains an `uptime` block: sample count, last uptimes, restart counts split clean/unclean, stop count, one row per machine boot with the wtmp verdict, and the session log.
+- **Report.** `tools/event-journal-report.py` prints the same account, and `--json` carries it under `uptime`.
+- **Docs and packaging.** `doc/EVENT-JOURNAL.md`, `docs/technical/07-events-and-the-journal.md`, `doc/CONTROLLER-FILES.md`, `doc/UPDATE-MECHANISM.md` and `AGENTS.md` describe the fields and the classification. `rbr-hostinfo.py` is in the deploy and updater file lists and the unit-test runner.
 
 ## Checked
 
-`tests/unit/run-unit-tests.sh` — 228 tests, including the new `trv_fallback_test` (learning, every refusal gate, the shift arithmetic) and `trv_dial_adoption_test` (a real dial change is still adopted; the shift is not), an extended `setrelay_test` (the fallback heats a stale room and outlives `fail`), and `commit_roundtrip_test` (the learned fields survive; the display fields reach the page but not the plan). `node tests/pwa-compile-check.js` 18/18, and all eight `tests/pwa-*-check.js` pass; `pwa-valve-state-check` now also pins the warning row and the Info sheet row.
+`tests/unit/run-unit-tests.sh` — all 261 Python tests, the AllSpeak suite and the controller compile. `tests/unit/hostinfo_test.py` exercises a clean shutdown, a boot with no shutdown record, wtmp rotation, an unknown layout, yesterday's session and the CLI against synthetic proc, wtmp and journal trees. `tests/unit/journal_test.py` runs a real helper beside the journal routines, and `journal_export_test.py` checks the manifest account. `asdoc-check` reports no errors in the new and edited blocks.
 
-## Docs
+## Not changed
 
-`docs/concept/02-what-rbr-is.md`, `docs/technical/01-architecture.md`, `docs/technical/07-events-and-the-journal.md`, `docs/operation/01-the-interface.md`, `docs/operation/04-troubleshooting.md`, `docs/appendix/glossary.md`, `doc/setupRBR.md`, `doc/SENSOR-REPORTING.md`, `doc/HEATING-DATA.md`, `AI/MAP_FORMAT.md`, `doc/EVENT-JOURNAL.md`. The old promise — "held off until a fresh reading arrives" — is now "held off, unless the radiator's own sensor can take over".
+The controller does not catch SIGTERM, so a `systemctl restart controller` still leaves no `session.stop`; it is reported as an unclean controller stop even when it was requested. wtmp cannot distinguish an operator's `reboot` from a power-button or UPS shutdown — all three are clean. Both limits are recorded as unknown rather than guessed where the evidence runs out.

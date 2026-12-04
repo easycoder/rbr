@@ -1,6 +1,6 @@
 # Events and the journal
 
-> **Audience:** anyone using RBR Studio, and anyone who wants to understand what the controller records · **Status:** draft · **Last verified:** 2026-11-19 · **See also:** [Architecture](01-architecture.md) · [Glossary](../appendix/glossary.md)
+> **Audience:** anyone using RBR Studio, and anyone who wants to understand what the controller records · **Status:** draft · **Last verified:** 2026-12-04 · **See also:** [Architecture](01-architecture.md) · [Glossary](../appendix/glossary.md)
 
 ## What this guide is for
 
@@ -54,8 +54,9 @@ These are the kinds currently written. The names are the software's own; the rig
 
 | Kind | Written when | What it means |
 |---|---|---|
-| `session.start` | The controller has started and completed its first control pass. | The session began. It carries the version, the system name, the active profile, where the journal lives, and a snapshot of the plan. |
-| `session.stop` | The controller is about to restart for an update. | The session ended on purpose. It says why. |
+| `session.start` | The controller has started and completed its first control pass. | The session began. It carries the version, the system name, the active profile, where the journal lives, a snapshot of the plan, and the boot and uptime facts described below. |
+| `session.stop` | The controller is about to restart for an update. | The session ended on purpose. It says why, and how long the controller and the computer had been up. |
+| `uptime.sample` | At most once an hour while the controller runs. | How long the controller and the computer have been up, so a day carries a series rather than one figure. |
 | `day.rollover` | The local date changes. | The controller has moved from one heating day to the next. |
 | `profile.change` | The active profile changes, whether the calendar chose it or someone selected it in the app. | The house is now running a different set of schedules. |
 | `ui.first` | An app asks for its first copy of the plan. | Someone opened the app, or a page reconnected. It names the client. |
@@ -69,6 +70,16 @@ These are the kinds currently written. The names are the software's own; the rig
 
 The ten-second heartbeat that the app sends to prove it is still connected is deliberately **not** recorded. Nor is every pass through the controller's five-second loop. The journal records changes and requests, not the passage of time.
 
+## Uptime, and what stopped the previous run
+
+A day file can say more than what happened while it was being written: it can say how long the controller had been up, and whether the machine stopped because someone asked it to.
+
+Every hour the controller writes an `uptime.sample`: how long the controller process has been running, and how long the computer has been up. A requested restart for an update also writes both figures in its closing `session.stop`, so the gap between that line and the next `session.start` is the time the heating was not being managed.
+
+At start-up the controller also reads the computer's own record of boots and shutdowns, and the last line of this journal. That gives the `session.start` two verdicts. `previousBoot` describes the computer's previous boot: a clean stop means a shutdown record was found, so the machine was asked to stop by `shutdown`, `systemctl reboot`, the power button or a UPS; an unclean stop means no shutdown record exists, so the power went off, the reset button was pressed or the kernel crashed. When the computer's record has been rotated past that boot or is not one RBR understands, the verdict is unknown rather than a guess, and no downtime is claimed. `previousSession` describes the previous controller session: a clean stop means its last line was a `session.stop`, which the controller writes when it exits for an update. A service restart, a watchdog restart, a kill and a crash all leave the last line as ordinary work, so they look alike here; the computer's verdict and the size of the gap are what separate them.
+
+The daily export's manifest carries the day's account under `uptime`, and the engineering report tool prints the same summary from a journal folder. A day recorded before these fields existed simply carries fewer of them; nothing is filled in after the fact.
+
 ## The three streams
 
 There are three directions from which an event can reach the journal, and they take different routes.
@@ -77,7 +88,7 @@ There are three directions from which an event can reach the journal, and they t
 |---|---|---|---|
 | **A person using the app** | A phone or browser | The cloud message hub, then the house message hub | `ui.request`, followed by `room.state` or `plan.snapshot` |
 | **A thermometer** | A room | Radio to the coordinator, then the Zigbee software, then the Zigbee bridge | `sensor.reading` |
-| **The controller itself** | Its own clock and logic | Nothing external; it compares what it finds with what it found last time | `room.state`, `profile.change`, `day.rollover`, `request.relay` |
+| **The controller itself** | Its own clock and logic | Nothing external; it compares what it finds with what it found last time | `room.state`, `profile.change`, `day.rollover`, `request.relay`, `uptime.sample` |
 
 The message hubs are the post offices. The app and the controller do not speak directly; each leaves a message at a hub and the other collects it. The house has its own hub so the heating keeps working when the internet does not; the cloud hub exists so a phone outside the house can reach in. [Architecture](01-architecture.md) describes the arrangement in full.
 
@@ -338,7 +349,7 @@ In the table below, a room is **visible** when the page draws it as a room card 
 | `ui.request` | Not replayed as a tap. The converter counts these and says so in the scenario's description; their effects are already visible in the `room.state` and `plan.snapshot` records. |
 | `plan.snapshot` inside the window | Warned about, not replayed. A structural edit needs a plan from that moment, and the generated scenario uses the plan at the window's start. |
 | `profile.change` | Warned about, not replayed as an active-profile change. |
-| `session.start`, `session.stop`, `day.rollover`, `request.relay` | Context. They are not turned into rows. |
+| `session.start`, `session.stop`, `day.rollover`, `request.relay`, `uptime.sample` | Context. They are not turned into rows. |
 | The state immediately before the window | Seeded as a set of controller rows at the window's start, so the page begins where the journal's story began. |
 
 Repeated sensor readings with unchanged values are dropped, and duplicate room states are dropped, because the page does not need to be told the same thing twice. Two converter options change that: one keeps every sensor reading, and one keeps status-message-only changes.
@@ -346,6 +357,12 @@ Repeated sensor readings with unchanged values are dropped, and duplicate room s
 The generated description records what the converter did and what it could not replay. That text is part of the scenario, not decoration: it is the difference between a test that reproduces a day and a test that only looks as if it does.
 
 A generated scenario is good for seeing what the real page did with a real day's plan and transitions. If the controller recorded a state and the page did not show it, the failure is real and worth investigating. It is not a way to prove that a person pressed a button, because the controller saw the request, not the thumb. And it is not a controller simulator: the runner changes the plan as a row tells it to, rather than deciding for itself when a period should begin.
+
+## Asking for a slice
+
+The app's **Journal** row asks the controller for a day, or a few hours of one, and emails the bundle to the address typed there. Anyone holding the installation's MAC address and password can ask; the request needs no email address for the installation itself, because the recipient travels with the request and is remembered on that phone. Choose a day up to 14 days back (the export retention) and, when the time is known, a window such as 07:00 to 07:45 — a fault at a known moment does not mean sending a whole day. The sheet shows the controller's own local time, because the phone's clock may be in another timezone.
+
+The request goes over MQTT and the export runs on the controller, so the bundle is sent from the installation's own mail settings and nothing is stored on the website. The sheet shows **running** and then the result: sent, failed with the controller's reason, kept on the controller because it was too large, or unavailable because that day or window has no events. A changed address is confirmed with a second tap, and the installation's journal records that an export was requested, for which hours, and to which address.
 
 ## The limits, honestly
 
@@ -355,7 +372,7 @@ A generated scenario is good for seeing what the real page did with a real day's
 - **Absence is meaningful, but ambiguous.** A request with no state change after it was refused or had no effect. The reason is in the controller's terminal log, not the journal.
 - **Time is the controller's clock.** Each line carries a local timestamp and the offset in force at that moment. A daylight-saving change is visible as a change of offset, not as a gap in the schedule.
 - **A gap can be a real gap.** A killed controller loses the batch it had not yet written. The journal does not reconstruct it.
-- **It is private.** It contains room names, device identifiers, schedules, occupancy patterns and the exact requests people sent. It should stay on the installation unless there is a reason to move it, and the daily email export is opt-in for that reason.
+- **It is private.** It contains room names, device identifiers, schedules, occupancy patterns and the exact requests people sent. It should stay on the installation unless there is a reason to move it, which is why the daily email export is opt-in and a requested bundle goes only to the address typed for it; the installation's own journal records that the request was made and where it went.
 - **It is finite.** The journal keeps itself under a size cap and a share of free disk space, deleting the oldest complete days first. If a longer history matters, archive the daily exports rather than expecting the live journal to keep everything.
 
 ## Where to look next

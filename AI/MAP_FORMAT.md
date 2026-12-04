@@ -108,6 +108,7 @@ An **absent flag means enabled**, so existing maps (and any period written by ha
 - Do not remove runtime fields (`relay`, `advance`, `boost`, `status`, `timestamp`, etc.) — the controller writes these
 - A room appears once in `rooms[]`, and every profile carries a state entry under that exact name
 - Readings and derived status belong in `rooms[]`, never inside a profile — and a file written by the controller will not have them at all: `PrepareMapForDisk` strips them and they are re-derived within a cycle of a restart, so a hand-written map may leave them out
+- `clock` (the controller's local `YYYY-MM-DD HH:MM`) and `journalStatus` (the last Journal request's outcome) are display-only fields the controller adds for the page; `PrepareMapForDisk` strips them, so a page must not send them back as plan
 - An existing map in the older shape (rooms inside each profile) is converted by the controller when it loads, and the converted shape is what gets written back on the next save — no migration tool is needed
 
 ### After editing

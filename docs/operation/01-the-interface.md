@@ -144,7 +144,9 @@ The pill in the top bar shows the active **profile**. Tapping it opens the profi
 
 ![The profile sheet for the sample installation.](/docs/operation/images/09-profiles.png)
 
-The hamburger menu holds the system-wide controls: **Appearance** (simplified or detailed view, and the background colour), **Profiles & schedules**, **System** (the system name, heating type and maximum On duration), **Rooms and Devices**, **Outside thermometer**, **Backups**, and **Send journal now**. The same menu is where a manager reaches the detailed view and the device wiring; the resident's everyday controls are the ones on this page.
+The hamburger menu holds the system-wide controls: **Appearance** (simplified or detailed view, and the background colour), **Profiles & schedules**, **System** (the system name, heating type and maximum On duration), **Rooms and Devices**, **Outside thermometer**, **Backups**, and **Journal**. The same menu is where a manager reaches the detailed view and the device wiring; the resident's everyday controls are the ones on this page.
+
+**Journal** emails a slice of the controller's event log — the evidence behind a bug report — to an address you enter. Choose a day (up to 14 days back), optionally the hours that matter, and how much detail; the bundle arrives by email and can be opened in RBR Studio. The export runs on the controller, so the sheet can be closed while it works, and its result line says when it has gone. The address is remembered on this phone, not on the controller.
 
 The house mark opens the About sheet. **Manual** opens this documentation in a new tab. **Systems** lists the installations this phone can manage: select one to switch to it, rename the label this phone uses, or remove it from this phone. Removing a system here does not delete the installation or its account on the server.
 

@@ -75,6 +75,8 @@ The plan is only as good as the list of things that have to move. This table is 
 | Backups | `backup/` and `map-history/` on each controller; any archive copies held by the maintainer | Held with the installation or the maintainer's records, not in this repository. They contain customer data and secrets. |
 | Upstream AllSpeak | `allspeak.ai` and its repository, not controlled by this project | No transfer needed. The project continues to depend on it. |
 
+Where each of these lives day to day, which file or account holds it and how to rotate it, is [doc/CREDENTIALS.md](doc/CREDENTIALS.md). This table is the transfer view; that page is the operating view.
+
 ## GitHub: the repository and the deceased-user policy
 
 The repository is `github.com/easycoder/rbr`, under the personal account `@easycoder`. Three routes are available, in order of preference.
